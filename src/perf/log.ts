@@ -4,7 +4,23 @@
  * This intentionally tracks only the latest input to keep render-loop logging cheap.
  */
 const PERF_LOG_CONSOLE_ENABLED = false;
-const PERF_LOG_DOM_ENABLED = false;
+
+/**
+ * SWITCH for the on-page log panel of a test build: the version of the test
+ * build that shows it, or "" for off. A release sets this to "".
+ * Building any other version with it on fails (vite.config.ts, unit test).
+ */
+export const LOG_PANEL_TEST_BUILD: string = "";
+
+const PERF_LOG_DOM_ENABLED = LOG_PANEL_TEST_BUILD !== "";
+
+export function assertLogPanelAllowed(appVersion: string): void {
+  if (LOG_PANEL_TEST_BUILD === "" || LOG_PANEL_TEST_BUILD === appVersion) return;
+  throw new Error(
+    `The log panel is on for test build ${LOG_PANEL_TEST_BUILD}, but this is ${appVersion}. ` +
+      'Set LOG_PANEL_TEST_BUILD in src/perf/log.ts to "".',
+  );
+}
 
 export type PerfConfig = {
   consoleEnabled: boolean;
@@ -15,7 +31,8 @@ export type PerfConfig = {
 const PERF_CONFIG: PerfConfig = {
   consoleEnabled: PERF_LOG_CONSOLE_ENABLED,
   domEnabled: PERF_LOG_DOM_ENABLED,
-  anyEnabled: PERF_LOG_CONSOLE_ENABLED || PERF_LOG_DOM_ENABLED,
+  // Not for the panel: it shows events, and the perf stats would flood it.
+  anyEnabled: PERF_LOG_CONSOLE_ENABLED,
 };
 
 if (typeof window !== "undefined") {

@@ -83,12 +83,13 @@ export interface RuntimeOptions {
 
 export interface Runtime {
   start(): Promise<void>;
-  pause(): void;
+  /** The reasons given to pause and resume are for the log only. */
+  pause(reason: string): void;
   /**
    * Continue the game, or, while the page isn't set up, as soon as it is: the
    * game must not run unseen. A pause() in the meantime wins.
    */
-  resume(): void;
+  resume(reason: string): void;
   destroy(): void;
   /** True until the game actually runs, also while a resume waits for the page. */
   isPaused(): boolean;
@@ -135,7 +136,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   let destroyed = false;
   let nextTickDueAtMs = 0;
   let isPageReady = false;
-  let resumeWhenPageReady = false;
+  let resumeReasonAwaitingPage: string | null = null;
   let lastPreviewBoardText = "";
   let lastPreviewStatusText = "";
   let lastQueuedDeviceText = "";
@@ -208,6 +209,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   // with the level/score it happened at. Idempotent (logs only on change), so
   // it's safe to call from both the tick and input paths.
   function logGameStateTransition(): void {
+    if (state.runState !== lastLoggedRunState) {
+      const prevRun = lastLoggedRunState;
+      lastLoggedRunState = state.runState;
+      console.log(
+        `[HoppyRoads][Game] runState ${prevRun}->${state.runState} level=${state.level} score=${state.score}`,
+      );
+    }
     if (!perfEnabled) return;
     if (state.level !== lastLoggedLevel) {
       const prevLevel = lastLoggedLevel;
@@ -215,14 +223,6 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       perfLogLazy(
         () =>
           `[HoppyRoads][Game] level ${prevLevel}->${state.level} score=${state.score} tickMs=${state.tickIntervalMs} runState=${state.runState}`,
-      );
-    }
-    if (state.runState !== lastLoggedRunState) {
-      const prevRun = lastLoggedRunState;
-      lastLoggedRunState = state.runState;
-      perfLogLazy(
-        () =>
-          `[HoppyRoads][Game] runState ${prevRun}->${state.runState} level=${state.level} score=${state.score}`,
       );
     }
   }
@@ -550,9 +550,13 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     scheduleTick(true);
   }
 
-  function pause(): void {
-    resumeWhenPageReady = false;
-    if (destroyed || runState !== "running") return;
+  function pause(reason: string): void {
+    if (destroyed) return;
+    resumeReasonAwaitingPage = null;
+    console.log(
+      `[HoppyRoads][Runtime] pause: ${reason}${runState === "running" ? "" : ` (already ${runState})`}`,
+    );
+    if (runState !== "running") return;
     runState = "paused";
     tickSource.cancel();
     nextTickDueAtMs = 0;
@@ -560,10 +564,15 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     maybeLogRenderStats(true);
   }
 
-  function resume(): void {
+  function resume(reason: string): void {
     if (destroyed || runState !== "paused") return;
-    resumeWhenPageReady = !isPageReady;
-    if (resumeWhenPageReady) return;
+    if (!isPageReady) {
+      resumeReasonAwaitingPage = reason;
+      console.log(`[HoppyRoads][Runtime] resume waits for the page: ${reason}`);
+      return;
+    }
+    resumeReasonAwaitingPage = null;
+    console.log(`[HoppyRoads][Runtime] resume: ${reason}`);
     runState = "running";
     // Clamp wall-clock backlog: do not catch up missed ticks. Advance exactly
     // one tick from "now" so the player sees a fresh frame instead of a burst.
@@ -592,7 +601,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     resume,
     destroy,
     isPaused: () => runState === "paused",
-    isResumePending: () => runState === "paused" && resumeWhenPageReady,
+    isResumePending: () => runState === "paused" && resumeReasonAwaitingPage !== null,
     getRunState: () => runState,
     getGameState: () => state,
     getCurrentDeviceText,
@@ -608,7 +617,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     markPageReady: () => {
       isPageReady = true;
       lastQueuedDeviceText = "";
-      if (resumeWhenPageReady) resume();
+      if (resumeReasonAwaitingPage !== null) resume(resumeReasonAwaitingPage);
       else scheduleRender("startup");
     },
   };

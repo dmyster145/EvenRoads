@@ -11,8 +11,9 @@ const { DeviceInfo, DeviceStatus, evenHubEventFromJson } = require("@evenrealiti
 const { RoadsBridge } = require("../../.test-dist/evenhub/bridge.js");
 const { createLifecycleController } = require("../../.test-dist/app/lifecycle-controller.js");
 const { createRuntime } = require("../../.test-dist/app/runtime.js");
+const { initDebugConsole } = require("../../.test-dist/debug/console.js");
 const { resetInputMapperState } = require("../../.test-dist/input/mapper.js");
-const { setPerfNowProvider, resetPerfLogState } = require("../../.test-dist/perf/log.js");
+const { isPerfDomConsoleEnabled, setPerfNowProvider, resetPerfLogState } = require("../../.test-dist/perf/log.js");
 
 const GLASSES_SN = "G2-GLASSES-01";
 const RING_SN = "R1-RING-01";
@@ -511,7 +512,7 @@ for (const [name, recover] of Object.entries(RECOVERIES)) {
 for (const [name, interrupt, end] of [
   ["a background", (game) => game.event(FOREGROUND_EXIT), (game) => game.event(FOREGROUND_ENTER)],
   ["a disconnect", (game) => game.status(GLASSES_SN, "disconnected"), (game) => game.status(GLASSES_SN, "connected")],
-  ["a hidden phone page", (game) => game.runtime.pause(), (game) => game.runtime.resume()],
+  ["a hidden phone page", (game) => game.runtime.pause("phone page hidden"), (game) => game.runtime.resume("phone page shown")],
 ]) {
   scenario(`${name} during the page setup wins over the pending resume`, glassesInfo(), async (game) => {
     await game.start();
@@ -631,4 +632,245 @@ scenario("the glasses' own connecting is not taken for connected", never, async 
   await game.assertPaused("the glasses are still connecting");
   await game.status(GLASSES_SN, "connected");
   await game.assertRunning("after the glasses connected");
+});
+
+/** Past the launch, when a FOREGROUND_ENTER can only be an overlay. */
+async function startAndPlay(game) {
+  await game.start();
+  await game.wait(5000);
+}
+
+scenario("a system overlay pauses the game and its end resumes it", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  await game.event(FOREGROUND_ENTER);
+  await game.assertPaused("behind the overlay");
+  assert.equal(game.sdk.calls.rebuild, 0, "no page setup behind the overlay");
+  await game.event(FOREGROUND_EXIT);
+  assert.equal(game.sdk.calls.rebuild, 1, "one page setup once it is gone");
+  await game.assertRunning("after the overlay");
+  await game.tap();
+  assert.equal(game.lastInput(), "move_up", "the first tap plays");
+
+  await game.event(FOREGROUND_EXIT);
+  await game.tap();
+  await game.assertPaused("a later background is an ordinary one");
+  await game.event(FOREGROUND_ENTER);
+  await game.wait(200);
+  assert.equal(game.runtime.getRunState(), "running", "and ends as usual");
+});
+
+scenario("foreground events reported twice count once", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  const twice = async (event) => {
+    await game.event(event);
+    await game.wait(100);
+    await game.event(event);
+  };
+  await twice(FOREGROUND_ENTER);
+  await game.assertPaused("behind the overlay");
+  await twice(FOREGROUND_EXIT);
+  await game.assertRunning("after the overlay");
+  assert.equal(game.sdk.calls.rebuild, 1);
+  await twice(FOREGROUND_EXIT);
+  await game.assertPaused("in the background");
+  await twice(FOREGROUND_ENTER);
+  await game.assertRunning("back in the foreground");
+  await game.event(DOUBLE_CLICK);
+  await twice(FOREGROUND_ENTER);
+  await game.wait(2000);
+  await twice(FOREGROUND_EXIT);
+  await game.assertRunning("after a \"No\"");
+});
+
+for (const [serial, info] of [["known", glassesInfo()], ["unknown", async () => null]]) {
+  for (const [order, first, second] of [
+    ["status first", "status", "overlay"],
+    ["overlay first", "overlay", "status"],
+  ]) {
+    scenario(`ring disconnect with its system message, serial ${serial}, ${order}`, info, async (game) => {
+      await startAndPlay(game);
+      const act = {
+        status: () => game.status(RING_SN, "disconnected"),
+        overlay: () => game.event(FOREGROUND_ENTER),
+      };
+      await act[first]();
+      await act[second]();
+      await game.assertPaused("behind the message");
+      await game.event(FOREGROUND_EXIT);
+      await game.assertRunning("after the message");
+      await game.status(GLASSES_SN, "disconnected");
+      await game.assertPaused("a real disconnect afterwards still counts");
+    });
+  }
+}
+
+scenario("a glasses connected status behind an overlay does not resume the game", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  await game.event(FOREGROUND_ENTER);
+  await game.status(GLASSES_SN, "disconnected");
+  await game.status(GLASSES_SN, "connected");
+  await game.assertPaused("still behind the overlay");
+  await game.event(FOREGROUND_EXIT);
+  await game.assertRunning("after the overlay");
+});
+
+scenario("input wakes the game when an overlay never reports its end", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  const before = game.lastInput();
+  await game.event(FOREGROUND_ENTER);
+  await game.assertPaused("no end reported");
+  await game.tap();
+  await game.assertRunning("after the tap");
+  assert.equal(game.lastInput(), before, "the tap is not a hop");
+  await game.event(FOREGROUND_EXIT); // very late end, or a real background
+  await game.assertPaused("not known which");
+  await game.tap();
+  await game.assertRunning("after the second tap");
+});
+
+scenario("the tap that dismisses an overlay may come before the overlay's end", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  await game.event(FOREGROUND_ENTER);
+  await game.tap();
+  await game.wait(200);
+  await game.event(FOREGROUND_EXIT);
+  await game.assertRunning("no second pause");
+});
+
+scenario("two overlays without an end in between can't leave the game stuck", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  await game.event(FOREGROUND_ENTER);
+  await game.wait(1000);
+  await game.event(FOREGROUND_ENTER);
+  await game.event(FOREGROUND_EXIT);
+  await game.assertRunning("after the first end");
+  await game.event(FOREGROUND_EXIT);
+  await game.tap();
+  await game.assertRunning("after the second end and a tap");
+});
+
+scenario("an overlay leaves a pause the player chose alone", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  game.runtime.applyAction("toggle_pause");
+  await game.event(FOREGROUND_ENTER);
+  await game.event(FOREGROUND_EXIT);
+  await game.wait(3000);
+  assert.equal(game.runtime.getGameState().runState, "paused");
+});
+
+scenario("an overlay during a page setup keeps the game paused until both are over", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  const answer = holdRebuild(game);
+  await RECOVERIES.connected(game);
+  await game.event(FOREGROUND_ENTER);
+  await answer(true);
+  await game.assertPaused("page there, overlay up");
+  await game.event(FOREGROUND_EXIT);
+  await game.assertPaused("overlay gone, page being set up");
+  await answer(true);
+  await game.assertRunning("both over");
+});
+
+scenario("the transport's backoff does not resume behind an overlay", glassesInfo(), async (game) => {
+  await startAndPlay(game);
+  game.sdk.hangText = true;
+  while (game.runtime.getRunState() === "running") await game.wait(500);
+  game.sdk.hangText = false;
+  await game.event(FOREGROUND_ENTER);
+  await game.wait(5000);
+  await game.assertPaused("backoff over, overlay up");
+  await game.event(FOREGROUND_EXIT);
+  await game.assertRunning("after the overlay");
+});
+
+scenario("a foregroundEnter while the app comes up does not pause it", glassesInfo(), async (game) => {
+  await game.start();
+  await game.event(FOREGROUND_ENTER);
+  await game.assertRunning("just launched");
+  await game.tap();
+  assert.equal(game.lastInput(), "move_up", "the first tap plays");
+  await game.event(FOREGROUND_EXIT);
+  await game.wait(500);
+  assert.equal(game.runtime.getRunState(), "paused", "a background is still one");
+});
+
+for (const [outcome, getDeviceInfo, afterMs] of [
+  ["found (model g2)", glassesInfo(), 0],
+  ["empty (model g2)", glassesInfo("g2", ""), 0],
+  ["empty (model ring1)", glassesInfo("ring1", RING_SN), 0],
+  ["empty (no device info)", async () => null, 0],
+  ["failed", async () => { throw new Error(`no answer from ${GLASSES_SN}`); }, 0],
+  ["timed out", never, 4000],
+]) {
+  scenario(`the log says how the serial lookup went: ${outcome}`, getDeviceInfo, async (game) => {
+    await game.start();
+    await game.wait(afterMs);
+    const text = [...console.log.mock.calls, ...console.warn.mock.calls].map((call) => call.arguments.join(" "));
+    assert.deepEqual(
+      text.filter((line) => line.includes("serial lookup")),
+      [`[HoppyRoads][Lifecycle] serial lookup: ${outcome}`],
+    );
+    assert.ok(!text.some((line) => line.includes(GLASSES_SN) || line.includes(RING_SN)));
+  });
+}
+
+scenario("the log panel holds a five-minute game and no serial number", never, async (game) => {
+  const glassesSn = "S2QXWZ7K4JVB";
+  const ringSn = "R9MFHT3NCPYD";
+  let answer;
+  game.sdk.getDeviceInfo = () => new Promise((resolve) => (answer = resolve));
+  const originals = { window: global.window, document: global.document };
+  global.window = { addEventListener() {} };
+  const panel = { style: {}, setAttribute() {}, getAttribute: () => "false" };
+  global.document = { getElementById: (id) => (id === "perf-console-panel" ? panel : null) };
+  try {
+    initDebugConsole();
+    if (!isPerfDomConsoleEnabled()) return; // release build: no panel, no log
+
+    await game.start();
+    await game.status(glassesSn, "connected");
+    answer(await glassesInfo("g2", glassesSn)());
+    await game.wait(5000);
+    await game.status(ringSn, "disconnected");
+    await game.status(undefined, undefined);
+    await game.event(FOREGROUND_ENTER);
+    await game.event(FOREGROUND_EXIT);
+    // The SDK's own logging, and an error that quotes a serial.
+    console.log("device status changed", DeviceStatus.fromJson({ sn: ringSn }));
+    console.error("[HoppyRoads] failed", new Error(`device ${glassesSn}`));
+
+    for (let ms = 0; ms < 300_000; ms += 150) {
+      await game.event({ type: "sysEvent", jsonData: { eventType: 1 + ((ms / 150) % 2), eventSource: 2 } });
+      if (ms % 3000 === 0) await game.status(glassesSn, "connected");
+      if (ms % 5000 === 0) await game.status(ringSn, "connected");
+      await game.wait(150);
+    }
+
+    const text = global.window.__evenRoadsDebug.getText();
+    for (const line of [
+      /^\S+Z \[DEBUG\] debug console initialized$/m,
+      /\[Status\] other device 1: connectType=connected isWearing=false isInCase=false battery=0$/m,
+      /serial lookup: found/,
+      /other device 1 was the glasses/,
+      /\[Status\] other device 2: connectType=disconnected .* \(ignored\)$/m,
+      /\[Status\] no serial: connectType=none/,
+      /\[Status\] glasses: connectType=connected/,
+      /\[Sys\] FOREGROUND_ENTER_EVENT \(4\)/,
+      /\[Runtime\] pause: overlay appeared/,
+      /\[Runtime\] resume waits for the page: overlay gone/,
+      /\[Runtime\] resume: overlay gone/,
+      /\[Sys\] SCROLL_TOP_EVENT \(1\) from TOUCH_EVENT_FROM_RING/,
+      /failed Error: device \*\*\*/,
+    ]) {
+      assert.match(text, line);
+    }
+    assert.doesNotMatch(text, /device status changed/);
+    for (const sn of [glassesSn, ringSn]) {
+      for (let i = 0; i + 4 <= sn.length; i++) {
+        assert.ok(!text.includes(sn.slice(i, i + 4)), "not even part of a serial");
+      }
+    }
+  } finally {
+    Object.assign(global, originals);
+  }
 });

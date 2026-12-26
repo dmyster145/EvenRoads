@@ -47,7 +47,7 @@ export const TIMEOUT_SHUTDOWN_MS = 3000;
 export const TIMEOUT_STORAGE_MS = 3000;
 export const TIMEOUT_DEVICE_INFO_MS = 3000;
 
-class TransportTimeoutError extends Error {
+export class TransportTimeoutError extends Error {
   readonly label: string;
   readonly timeoutMs: number;
   constructor(label: string, timeoutMs: number) {

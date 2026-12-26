@@ -74,11 +74,11 @@ function installPreviewFallbacks(runtime: ReturnType<typeof createRuntime>): voi
   // visibilitychange. In SDK mode the lifecycle controller drives pause/resume
   // from real device events; these are fallbacks for preview/desktop browsers.
   const pageHideHandler = (): void => {
-    runtime.pause();
+    runtime.pause("phone page hidden");
   };
   const pageShowHandler = (): void => {
     if (runtime.isPaused()) {
-      runtime.resume();
+      runtime.resume("phone page shown");
     }
   };
   window.addEventListener("pagehide", pageHideHandler);

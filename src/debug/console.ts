@@ -1,14 +1,22 @@
 /**
  * In-browser debug console.
  *
- * This mirrors device/runtime logs into an on-page panel so we can diagnose
+ * This mirrors the app's own logs into an on-page panel so we can diagnose
  * bridge behavior while testing on glasses where devtools are limited.
+ *
+ * Only lines that start with LOG_PREFIX are taken: the SDK logs too, and prints
+ * whole device statuses with their serial numbers.
  */
 import { isPerfDomConsoleEnabled } from "../perf/log";
 
 type ConsoleMethod = "log" | "info" | "warn" | "error" | "debug";
 
-const DOM_MAX_LINES = 1200;
+const LOG_PREFIX = "[HoppyRoads]";
+// Enough for well over five minutes of steady tapping.
+const MAX_LINES = 4000;
+// The page shows only the end of the log, so that a line costs little during play.
+const DOM_MAX_LINES = 200;
+const CLIPBOARD_TIMEOUT_MS = 1000;
 const METHODS: ConsoleMethod[] = ["log", "info", "warn", "error", "debug"];
 
 let initialized = false;
@@ -16,6 +24,18 @@ let recordingPaused = false;
 let patched = false;
 let lines: string[] = [];
 let flushScheduled = false;
+const secrets = new Set<string>();
+
+/** Text (a serial number) that must never show up in the log, wherever it comes from. */
+export function keepOutOfLog(secret: string): void {
+  if (secret) secrets.add(secret);
+}
+
+function redact(line: string): string {
+  let result = line;
+  for (const secret of secrets) result = result.split(secret).join("***");
+  return result;
+}
 
 function timestampIso(): string {
   return new Date().toISOString();
@@ -67,7 +87,7 @@ function flushOutput(): void {
   const panel = getPanel();
   if (panel?.getAttribute("data-collapsed") === "true") return;
 
-  output.textContent = lines.join("\n");
+  output.textContent = lines.slice(-DOM_MAX_LINES).join("\n");
   output.scrollTop = output.scrollHeight;
 }
 
@@ -87,40 +107,59 @@ function scheduleFlush(): void {
 
 function appendLine(line: string): void {
   if (recordingPaused) return;
-  lines.push(line);
-  if (lines.length > DOM_MAX_LINES) {
-    lines.splice(0, lines.length - DOM_MAX_LINES);
+  lines.push(redact(line));
+  if (lines.length > MAX_LINES) {
+    lines.splice(0, lines.length - MAX_LINES);
   }
   scheduleFlush();
 }
 
-async function copyText(text: string): Promise<boolean> {
-  if (!text) return true;
+function copyBySelection(text: string): boolean {
+  let textarea: HTMLTextAreaElement | null = null;
   try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Some embedded webviews block clipboard APIs; keep a legacy path to avoid losing copy support.
-  }
-
-  try {
-    const textarea = document.createElement("textarea");
+    textarea = document.createElement("textarea");
     textarea.value = text;
     textarea.setAttribute("readonly", "true");
+    // Invisible but on screen: some webviews refuse to copy from outside the viewport.
     textarea.style.position = "fixed";
-    textarea.style.top = "-9999px";
-    textarea.style.left = "-9999px";
+    textarea.style.top = "0";
+    textarea.style.left = "0";
+    textarea.style.opacity = "0";
     document.body.appendChild(textarea);
-    textarea.focus();
+    textarea.focus({ preventScroll: true });
     textarea.select();
-    const ok = document.execCommand("copy");
-    textarea.remove();
-    return ok;
+    textarea.setSelectionRange(0, text.length); // select() alone does nothing on iOS
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    textarea?.remove();
   }
+}
+
+/**
+ * Both ways run on purpose, and the second without waiting for the first: in the
+ * phone app's webview the clipboard API can reject or never settle, and
+ * execCommand only works while the tap is being handled. (Same as in EvenChess.)
+ */
+async function copyText(text: string): Promise<boolean> {
+  if (!text) return true;
+  let written: Promise<boolean> = Promise.resolve(false);
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      written = navigator.clipboard.writeText(text).then(
+        () => true,
+        () => false,
+      );
+    }
+  } catch {
+    // Not available here.
+  }
+  if (copyBySelection(text)) return true;
+  const timeout = new Promise<boolean>((resolve) => {
+    setTimeout(() => resolve(false), CLIPBOARD_TIMEOUT_MS);
+  });
+  return Promise.race([written, timeout]);
 }
 
 function patchConsole(): void {
@@ -132,6 +171,7 @@ function patchConsole(): void {
 
     console[method] = (...args: unknown[]): void => {
       base(...args);
+      if (typeof args[0] !== "string" || !args[0].startsWith(LOG_PREFIX)) return;
       appendLine(toLogLine(method, args));
     };
   }
@@ -168,6 +208,7 @@ function wireControls(): void {
   if (copyBtn) {
     copyBtn.addEventListener("click", () => {
       void copyText(lines.join("\n")).then((ok) => {
+        copyBtn.textContent = ok ? "Copied" : "Copy failed";
         if (ok) {
           appendLine(`${timestampIso()} [DEBUG] copied ${lines.length} line(s)`);
         } else {

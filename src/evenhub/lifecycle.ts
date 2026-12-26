@@ -17,12 +17,14 @@
 import {
   DeviceConnectType,
   DeviceModel,
+  EventSourceType,
   OsEventTypeList,
   type DeviceStatus,
   type EvenAppBridge,
   type EvenHubEvent,
 } from "@evenrealities/even_hub_sdk";
-import { TIMEOUT_DEVICE_INFO_MS, withTimeout } from "./transport";
+import { keepOutOfLog } from "../debug/console";
+import { TIMEOUT_DEVICE_INFO_MS, TransportTimeoutError, withTimeout } from "./transport";
 
 export type LifecycleEventName =
   | "foregroundEnter"
@@ -69,6 +71,15 @@ function mapConnectionState(status: DeviceStatus): ConnectionState {
   }
 }
 
+/** Ground truth for overlays, the exit dialog and backgrounding: what fires, and when. */
+function logSysEvent(sys: NonNullable<EvenHubEvent["sysEvent"]>): void {
+  const eventType = sys.eventType ?? 0;
+  if (eventType === OsEventTypeList.IMU_DATA_REPORT) return;
+  const source = sys.eventSource ? ` from ${EventSourceType[sys.eventSource]}` : "";
+  const reason = sys.systemExitReasonCode ? ` reason=${sys.systemExitReasonCode}` : "";
+  console.log(`[HoppyRoads][Sys] ${OsEventTypeList[eventType]} (${eventType})${source}${reason}`);
+}
+
 function isDown(state: ConnectionState): boolean {
   return state === "disconnected" || state === "failed";
 }
@@ -83,9 +94,15 @@ function isDown(state: ConnectionState): boolean {
 async function readGlassesSn(bridge: EvenAppBridge): Promise<string> {
   try {
     const info = await withTimeout(bridge.getDeviceInfo(), TIMEOUT_DEVICE_INFO_MS, "deviceInfo");
-    return info && DeviceModel.isGlasses(info.model) ? info.sn : "";
+    keepOutOfLog(info?.sn ?? "");
+    const sn = info && DeviceModel.isGlasses(info.model) ? info.sn : "";
+    const detail = !info ? " (no device info)" : ` (model ${info.model})`;
+    console.log(`[HoppyRoads][Lifecycle] serial lookup: ${sn ? "found" : "empty"}${detail}`);
+    return sn;
   } catch (err) {
-    console.warn("[HoppyRoads][Lifecycle] glasses serial unknown", err);
+    // Not the error itself: it comes from the host and might quote the serial.
+    const outcome = err instanceof TransportTimeoutError ? "timed out" : "failed";
+    console.warn(`[HoppyRoads][Lifecycle] serial lookup: ${outcome}`);
     return "";
   }
 }
@@ -129,6 +146,25 @@ export function createLifecycleSource(
   let lookupStarted = false;
   let destroyed = false;
   const unsubscribers: Array<() => void> = [];
+  // For the log, which names devices by the order they were first heard of.
+  const otherSns: string[] = [];
+
+  /** Whose status it is, without giving away the serial. */
+  function deviceLabel(sn: string): string {
+    if (!sn) return "no serial";
+    if (sn === glassesSn) return "glasses";
+    if (!otherSns.includes(sn)) otherSns.push(sn);
+    return `other device ${otherSns.indexOf(sn) + 1}`;
+  }
+
+  function logStatus(status: DeviceStatus): void {
+    keepOutOfLog(status.sn);
+    console.log(
+      `[HoppyRoads][Status] ${deviceLabel(status.sn)}: connectType=${status.connectType} ` +
+        `isWearing=${status.isWearing} isInCase=${status.isInCase} battery=${status.batteryLevel}` +
+        (isForeign(status) ? " (ignored)" : ""),
+    );
+  }
 
   // Only a status that names a different serial is foreign. Without both
   // serials it may be the glasses, so it counts.
@@ -151,6 +187,9 @@ export function createLifecycleSource(
   function settleGlassesSn(sn: string): void {
     const early = earlyStatuses ?? [];
     earlyStatuses = null;
+    if (otherSns.includes(sn)) {
+      console.log(`[HoppyRoads][Lifecycle] ${deviceLabel(sn)} was the glasses`);
+    }
     glassesSn = sn;
     if (!early.some(isForeign)) return;
     const own = early.filter((status) => !isForeign(status)).pop() ?? null;
@@ -163,15 +202,7 @@ export function createLifecycleSource(
   if (bridge) {
     try {
       const unsub = bridge.onEvenHubEvent((event) => {
-        // TEMP debug: ground-truth of every SDK event. Critical for the exit
-        // freeze — tells us exactly what (if anything) fires when the dialog
-        // shows and when the user picks "No"/"Yes".
-        console.log(
-          `[HoppyRoads][RawEvent] sys=${event.sysEvent?.eventType ?? "·"} ` +
-            `text=${event.textEvent?.eventType ?? "·"} ` +
-            `list=${event.listEvent?.eventType ?? "·"} ` +
-            `sysReason=${event.sysEvent?.systemExitReasonCode ?? "·"}`,
-        );
+        if (event.sysEvent) logSysEvent(event.sysEvent);
         const lifecycleName = parseLifecycleEvent(event);
         if (lifecycleName) {
           try {
@@ -194,6 +225,7 @@ export function createLifecycleSource(
 
     try {
       const unsub = bridge.onDeviceStatusChanged((status) => {
+        logStatus(status);
         if (isForeign(status)) return;
         if (earlyStatuses) {
           earlyStatuses = [...earlyStatuses.filter((early) => early.sn !== status.sn), status];
