@@ -194,10 +194,7 @@ test("simulator glyph profile preserves device unicode glyph semantics", () => {
   solidCells[1][1] = true;
   bridgeCells[1][2] = true;
 
-  const board = renderTextBoard(
-    { ...state, lanes, solidCells, bridgeCells },
-    { glyphProfile: "simulator" },
-  );
+  const board = renderTextBoard({ ...state, lanes, solidCells, bridgeCells });
   const lines = board.split("\n");
   assert.equal(lines[rightRow + 1][4], "◈");
   assert.equal(lines[rightRow + 1][5], "◈");
@@ -209,7 +206,7 @@ test("simulator glyph profile preserves device unicode glyph semantics", () => {
   assert.equal(lines[2][2], "□");
 });
 
-test("simulator profile trims two rightmost board columns", () => {
+test("every board row is exactly 28 characters", () => {
   const state = createInitialState(19);
   const row = 1;
   const lanes = state.lanes.slice();
@@ -220,15 +217,16 @@ test("simulator profile trims two rightmost board columns", () => {
     cells: new Array(state.width).fill(true),
   };
 
-  const board = renderTextBoard({ ...state, lanes }, { glyphProfile: "simulator" });
+  const board = renderTextBoard({ ...state, lanes });
   const lines = board.split("\n");
 
   for (const laneLine of lines.slice(1)) {
-    assert.equal(laneLine.length, state.width - 2);
+    assert.equal(laneLine.length, 28);
+    assert.equal(laneLine.length, state.width);
   }
 
   const simulatorRow = lines[row + 1];
-  assert.equal(simulatorRow.length, state.width - 2);
+  assert.equal(simulatorRow.length, state.width);
 });
 
 test("stress: repeated render and tick stays under budget", () => {

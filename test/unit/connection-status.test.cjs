@@ -98,7 +98,7 @@ function scenario(name, getDeviceInfo, run) {
     // What init() does once the SDK handle has arrived.
     bridge.sdk = sdk;
     bridge.transport.setBridge(sdk);
-    const runtime = createRuntime({ bridge, glyphProfile: "device" });
+    const runtime = createRuntime({ bridge });
     const controller = createLifecycleController({ bridge, runtime });
 
     const game = {

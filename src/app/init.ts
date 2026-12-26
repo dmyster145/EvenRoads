@@ -10,7 +10,6 @@ import type { LaunchSource } from "@evenrealities/even_hub_sdk";
 import { RoadsBridge } from "../evenhub/bridge";
 import { createLifecycleController } from "./lifecycle-controller";
 import { createRuntime } from "./runtime";
-import { resolveRenderGlyphProfile } from "../render/display-profile";
 import { LAUNCH_SOURCE_EVENT } from "../companion/contracts";
 
 function broadcastLaunchSource(source: LaunchSource): void {
@@ -22,11 +21,10 @@ function broadcastLaunchSource(source: LaunchSource): void {
 }
 
 export async function initApp(): Promise<void> {
-  const glyphProfile = resolveRenderGlyphProfile();
   const bridge = new RoadsBridge();
   await bridge.init();
 
-  const runtime = createRuntime({ bridge, glyphProfile });
+  const runtime = createRuntime({ bridge });
   const controller = createLifecycleController({ bridge, runtime });
 
   bridge.subscribeLaunchSource((source) => {

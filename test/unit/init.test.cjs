@@ -21,7 +21,6 @@ function createBrowserHarness(initialStorage = {}) {
   const bodyAttributes = new Map();
   const storageData = new Map(
     Object.entries({
-      "hoppyroads.displayProfile": "device",
       ...initialStorage,
     }),
   );
@@ -471,9 +470,9 @@ test("reset best score event clears score/best and restarts at a new home column
   });
 });
 
-test("simulator profile clamps right movement to visible board edge", async () => {
+test("right movement stops at the last board column", async () => {
   await withPerfClock(async () => {
-    const browser = createBrowserHarness({ "hoppyroads.displayProfile": "simulator" });
+    const browser = createBrowserHarness();
     const timerHarness = installTimerHarness();
     const originalWindow = global.window;
     const originalDocument = global.document;
@@ -500,7 +499,7 @@ test("simulator profile clamps right movement to visible board edge", async () =
       const bottomRow = lines[lines.length - 1] ?? "";
       const playerX = playerXFromBottomRow(browser.app.textContent);
       assert.equal(playerX >= 0, true, "expected visible player glyph");
-      assert.equal(playerX, bottomRow.length - 1, "expected player clamped at visible right edge");
+      assert.equal(playerX, bottomRow.length - 1, "expected player stopped at last column");
 
       const bridge = FakeBridge.instances[0];
       bridge.emitLifecycle("abnormalExit");
@@ -677,7 +676,7 @@ function runtimeTest(name, run) {
     const FakeBridge = makeFakeBridgeClass();
     const bridge = new FakeBridge();
     const { createRuntime } = require("../../.test-dist/app/runtime.js");
-    const runtime = createRuntime({ bridge, glyphProfile: "device" });
+    const runtime = createRuntime({ bridge });
     const reads = [];
     const writes = [];
     const reports = [];

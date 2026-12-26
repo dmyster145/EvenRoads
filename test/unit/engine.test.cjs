@@ -123,17 +123,19 @@ test("movement clamps at world boundaries", () => {
   assert.equal(up.playerY, 0);
 });
 
-test("movement honors maxPlayerX option", () => {
+test("player reaches the last column and stops there", () => {
   const state = createInitialState(8);
-  const maxPlayerX = state.width - 3;
+  assert.equal(state.width, 28);
+  let current = { ...state, playerX: state.width - 3 };
+  for (let i = 0; i < 6; i++) current = applyInput(current, "move_right", 1 + i);
+  assert.equal(current.playerX, state.width - 1);
+});
 
-  const atVisibleEdge = { ...state, playerX: maxPlayerX };
-  const right = applyInput(atVisibleEdge, "move_right", 1, { maxPlayerX });
-  assert.equal(right.playerX, maxPlayerX);
-
-  const beyondVisibleEdge = { ...state, playerX: state.width - 1 };
-  const left = applyInput(beyondVisibleEdge, "move_left", 2, { maxPlayerX });
-  assert.equal(left.playerX, maxPlayerX - 1);
+test("a new game never starts the player outside the board", () => {
+  for (let seed = 0; seed < 50; seed++) {
+    const state = createInitialState(seed);
+    assert.equal(state.playerX >= 0 && state.playerX <= state.width - 1, true);
+  }
 });
 
 test("collision transitions to GAME OVER and preserves best score", () => {

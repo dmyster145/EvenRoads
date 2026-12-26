@@ -32,8 +32,7 @@ import {
   perfNowMs,
   recordInput,
 } from "../perf/log";
-import { renderBrowserStatus, renderTextBoard, visibleBoardWidth } from "../render/text-board";
-import { resolveRenderGlyphProfile, type RenderGlyphProfile } from "../render/display-profile";
+import { renderBrowserStatus, renderTextBoard } from "../render/text-board";
 import { createTickSource, type TickSource } from "./tick-source";
 import { advanceDueTicks } from "./tick-timeline";
 import { loadBestScoreFromBridge, persistBestScoreToBridge } from "./best-score-storage";
@@ -61,18 +60,6 @@ function maskToPrimaryReason(mask: number): RenderReason {
   return "tick";
 }
 
-function clampPlayerXToVisibleWidth(state: GameState, glyphProfile: RenderGlyphProfile): GameState {
-  const visibleWidth = visibleBoardWidth(state.width, glyphProfile);
-  const maxPlayerX = Math.max(0, visibleWidth - 1);
-  const clampedPlayerX = Math.max(0, Math.min(maxPlayerX, state.playerX));
-  if (clampedPlayerX === state.playerX) return state;
-  return { ...state, playerX: clampedPlayerX };
-}
-
-function maxPlayableX(state: GameState, glyphProfile: RenderGlyphProfile): number {
-  return Math.max(0, visibleBoardWidth(state.width, glyphProfile) - 1);
-}
-
 function didTickChangeVisibleState(beforeState: GameState, nextState: GameState): boolean {
   if (beforeState.runState !== nextState.runState) return true;
   if (beforeState.playerX !== nextState.playerX || beforeState.playerY !== nextState.playerY) return true;
@@ -88,7 +75,6 @@ export type RuntimeRunState = "stopped" | "running" | "paused";
 
 export interface RuntimeOptions {
   bridge: RoadsBridge;
-  glyphProfile?: RenderGlyphProfile;
 }
 
 export interface Runtime {
@@ -126,17 +112,11 @@ export interface Runtime {
 
 export function createRuntime(options: RuntimeOptions): Runtime {
   const perfEnabled = isPerfLoggingEnabled();
-  const glyphProfile: RenderGlyphProfile = options.glyphProfile ?? resolveRenderGlyphProfile();
   const bridge = options.bridge;
   const boardRoot = typeof document !== "undefined" ? document.getElementById("app") : null;
   const statusRoot = typeof document !== "undefined" ? document.getElementById("status") : null;
 
-  console.log(`[HoppyRoads] Display profile: ${glyphProfile}`);
-  if (glyphProfile === "simulator") {
-    console.log("[HoppyRoads] Simulator glyph profile active");
-  }
-
-  let state: GameState = clampPlayerXToVisibleWidth(createInitialState(), glyphProfile);
+  let state: GameState = createInitialState();
   let speed: GameSpeed | null = null;
   let bestScores: Record<GameSpeed, number> = { slow: 0, normal: 0, fast: 0 };
   let lastPersistedBestScores = { ...bestScores };
@@ -337,7 +317,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       canAdvance: (currentState) => currentState.runState === "alive",
       getIntervalMs: intervalMs,
       advance: (currentState) => {
-        const nextTickState = clampPlayerXToVisibleWidth(advanceTick(currentState), glyphProfile);
+        const nextTickState = advanceTick(currentState);
         if (didTickChangeVisibleState(currentState, nextTickState)) {
           didVisualChange = true;
         } else {
@@ -377,7 +357,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
         try {
           const renderStartedAt = perfNowMs();
           const buildStartedAt = renderStartedAt;
-          const textRenderOptions = { showCrashedState: crashBlinkVisible, glyphProfile };
+          const textRenderOptions = { showCrashedState: crashBlinkVisible };
           const deviceText = renderTextBoard(state, textRenderOptions);
           const statusText = renderBrowserStatus(state, textRenderOptions);
           const buildMs = perfNowMs() - buildStartedAt;
@@ -527,9 +507,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     const prevRunState = state.runState;
     const prevTickMs = intervalMs(state);
     const input = recordInput(action);
-    state = applyInput(state, action, input.atMs, {
-      maxPlayerX: maxPlayableX(state, glyphProfile),
-    });
+    state = applyInput(state, action, input.atMs);
     syncCrashBlink();
     syncBestScorePersistence(state);
     logGameStateTransition();
@@ -541,7 +519,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   }
 
   function previewAndAnnounceSpeed(): void {
-    updatePreview(getCurrentDeviceText(), renderBrowserStatus(state, { glyphProfile }));
+    updatePreview(getCurrentDeviceText(), renderBrowserStatus(state));
     if (!speed) return;
     if (typeof document !== "undefined") document.body?.setAttribute(SPEED_ATTRIBUTE, speed);
     if (typeof window !== "undefined" && typeof CustomEvent === "function") {
@@ -550,7 +528,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   }
 
   function restartRun(): void {
-    const restarted = clampPlayerXToVisibleWidth(createInitialState(state.seed + 1), glyphProfile);
+    const restarted = createInitialState(state.seed + 1);
     state = { ...restarted, bestScore: bestScores[speed ?? "normal"], message: "New game." };
     syncCrashBlink();
     previewAndAnnounceSpeed();
@@ -659,7 +637,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   }
 
   function getCurrentDeviceText(): string {
-    return renderTextBoard(state, { showCrashedState: crashBlinkVisible, glyphProfile });
+    return renderTextBoard(state, { showCrashedState: crashBlinkVisible });
   }
 
   return {

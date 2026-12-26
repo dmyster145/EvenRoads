@@ -14,10 +14,6 @@ const NO_QUEUED_HOP = -1;
 const HOP_GRACE_TICKS = 3;
 const START_MESSAGE = "Scroll Up/Down: right/left. Tap: hop.";
 
-export interface ApplyInputOptions {
-  maxPlayerX?: number;
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -301,15 +297,6 @@ function clearCrossedMessageIfLeftHome(previous: GameState, next: GameState): Ga
   return { ...next, message: START_MESSAGE };
 }
 
-function resolveMaxPlayerX(state: GameState, options?: ApplyInputOptions): number {
-  const fallback = state.width - 1;
-  const requested = options?.maxPlayerX;
-  if (typeof requested !== "number" || !Number.isFinite(requested)) {
-    return fallback;
-  }
-  return clamp(Math.floor(requested), 0, fallback);
-}
-
 function clampPlayerX(state: GameState, maxPlayerX: number): GameState {
   const nextX = clamp(state.playerX, 0, maxPlayerX);
   if (nextX === state.playerX) return state;
@@ -425,9 +412,8 @@ export function applyInput(
   state: GameState,
   action: InputAction,
   atMs: number,
-  options?: ApplyInputOptions,
 ): GameState {
-  const maxPlayerX = resolveMaxPlayerX(state, options);
+  const maxPlayerX = state.width - 1;
   const normalizedState = clampPlayerX(state, maxPlayerX);
   const withInputMeta = {
     ...normalizedState,
@@ -437,7 +423,7 @@ export function applyInput(
 
   if (action === "restart") {
     if (normalizedState.runState !== "crashed!") {
-      return applyInput(normalizedState, "move_up", atMs, options);
+      return applyInput(normalizedState, "move_up", atMs);
     }
     const restarted = clampPlayerX(createInitialState(normalizedState.seed + 1), maxPlayerX);
     return {

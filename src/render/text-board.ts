@@ -5,7 +5,6 @@
  */
 import { laneGlyph } from "../game/engine";
 import type { GameState, Lane } from "../game/types";
-import type { RenderGlyphProfile } from "./display-profile";
 
 interface BoardGlyphs {
   markerRight: string;
@@ -34,7 +33,6 @@ function pad2(value: number): string {
 
 export interface RenderTextOptions {
   showCrashedState?: boolean;
-  glyphProfile?: RenderGlyphProfile;
 }
 
 function renderRunState(state: GameState, options?: RenderTextOptions): string {
@@ -49,20 +47,6 @@ function renderCrossedStatusMessage(state: GameState): string {
 
 function renderScoreboardLine(state: GameState, options?: RenderTextOptions): string {
   return `Score: ${pad2(state.score)}  Best: ${pad2(state.bestScore)}  State: ${renderRunState(state, options)}${renderCrossedStatusMessage(state)}`;
-}
-
-function glyphsForProfile(_profile: RenderGlyphProfile | undefined): BoardGlyphs {
-  // Keep one glyph mapping across device/simulator so visual semantics stay identical in docs/screenshots.
-  return DEVICE_GLYPHS;
-}
-
-function laneGlyphForProfile(lane: Lane, x: number): string {
-  return laneGlyph(lane, x);
-}
-
-export function visibleBoardWidth(stateWidth: number, profile: RenderGlyphProfile | undefined): number {
-  if (profile !== "simulator") return stateWidth;
-  return Math.max(0, stateWidth - 2);
 }
 
 function withDirectionalObstacleMarkers(row: string, lane: Lane, glyphs: BoardGlyphs): string {
@@ -87,8 +71,7 @@ function withDirectionalObstacleMarkers(row: string, lane: Lane, glyphs: BoardGl
 }
 
 export function renderTextBoard(state: GameState, options?: RenderTextOptions): string {
-  const glyphs = glyphsForProfile(options?.glyphProfile);
-  const visibleWidth = visibleBoardWidth(state.width, options?.glyphProfile);
+  const glyphs = DEVICE_GLYPHS;
   const lines: string[] = new Array<string>(state.height + 1);
   lines[0] = renderScoreboardLine(state, options);
 
@@ -98,7 +81,7 @@ export function renderTextBoard(state: GameState, options?: RenderTextOptions): 
     if (!row) {
       let built = "";
       for (let x = 0; x < state.width; x++) {
-        built += laneGlyphForProfile(lane, x);
+        built += laneGlyph(lane, x);
       }
       row = built;
       laneRowCache.set(lane, row);
@@ -132,7 +115,7 @@ export function renderTextBoard(state: GameState, options?: RenderTextOptions): 
       row = `${row.slice(0, state.playerX)}${playerGlyph}${row.slice(state.playerX + 1)}`;
     }
 
-    lines[y + 1] = visibleWidth === state.width ? row : row.slice(0, visibleWidth);
+    lines[y + 1] = row;
   }
   return lines.join("\n");
 }

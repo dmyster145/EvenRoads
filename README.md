@@ -27,7 +27,7 @@ HoppyRoads is designed around low-latency text container updates with determinis
 - **Runtime:** TypeScript, Vite
 - **Game engine:** Internal deterministic engine in `src/game/`
 - **Glasses bridge:** [Even Hub SDK](https://www.npmjs.com/package/@evenrealities/even_hub_sdk)
-- **Rendering:** Text board rendering (device + simulator profiles)
+- **Rendering:** Text board rendering
 - **Tests:** Node test runner (`node --test`) with TypeScript-to-CJS test compile step
 
 ## Project structure
@@ -39,7 +39,7 @@ HoppyRoads/
 │   ├── main.ts                # App bootstrap
 │   ├── app/                   # Runtime orchestration + best-score persistence
 │   ├── game/                  # Deterministic game state + tick/input transitions
-│   ├── render/                # Text board rendering + simulator/device display profile
+│   ├── render/                # Text board rendering
 │   ├── evenhub/               # SDK bridge + startup page container composition
 │   ├── input/                 # Even Hub event → gameplay action mapping
 │   ├── perf/                  # Perf logging, timing, and debug instrumentation
@@ -112,7 +112,6 @@ Output is in `dist/`. Deploy `dist/` to any static host, then open that URL in t
 - One-time startup page creation + coalesced text updates
 - Input dedupe guards for repeated event bursts from SDK/firmware paths
 - Best score persistence via storage
-- Simulator display profile support (including simulator-only right-edge trim for screenshot parity)
 
 ## Performance and responsiveness
 
