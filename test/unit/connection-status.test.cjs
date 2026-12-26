@@ -104,6 +104,7 @@ function scenario(name, getDeviceInfo, run) {
     const game = {
       sdk,
       runtime,
+      transport: bridge.transport,
       async start() {
         controller.start();
         await runtime.start();
@@ -387,6 +388,45 @@ scenario("a new exit request starts over", glassesInfo(), async (game) => {
   await game.event(FOREGROUND_EXIT);
   await game.tap();
   await game.assertPaused("a later background is an ordinary one");
+});
+
+scenario("degraded recovery resends a deferred board before the next tick", glassesInfo(), async (game) => {
+  await game.start();
+  game.runtime.applyAction("toggle_pause");
+  await flush();
+
+  // Keep the link failing until the third storage timeout. A failed text
+  // upgrade does not reset the timeout streak.
+  game.sdk.getLocalStorage = never;
+  const frames = [];
+  game.sdk.textContainerUpgrade = async (payload) => {
+    frames.push(payload.content);
+    return false;
+  };
+  for (let i = 0; i < 3; i++) {
+    void game.transport.readStorage("test");
+    await game.wait(i === 2 ? 2800 : 3000);
+  }
+
+  // The next game tick moves the road. Admit a tick 20 ms before it so
+  // the new board is deferred past the storage timeout at 9000 ms.
+  game.runtime.getGameState().tickCount = 3;
+  game.runtime.applyAction("toggle_pause");
+  await game.wait(150);
+  await game.transport.updateText(2, "screen", "previous frame", "tick");
+  await game.wait(20);
+  const current = game.runtime.getCurrentDeviceText();
+  assert.equal(game.runtime.getGameState().tickCount, 4);
+  assert.equal(frames.includes(current), false);
+  await game.wait(30);
+  assert.equal(game.runtime.isPaused(), true);
+  const count = frames.length;
+  await game.wait(2999);
+  assert.equal(frames.length, count);
+  await game.wait(1);
+  assert.equal(game.runtime.getRunState(), "running");
+  assert.equal(game.runtime.getGameState().tickCount, 4);
+  assert.deepEqual(frames.slice(count), [current]);
 });
 
 scenario("input leaves the transport's own backoff alone", glassesInfo(), async (game) => {

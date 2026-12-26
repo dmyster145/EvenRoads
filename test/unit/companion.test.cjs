@@ -3,14 +3,19 @@ const assert = require("node:assert/strict");
 
 const {
   LAUNCH_SOURCE_EVENT,
+  SET_SPEED_EVENT,
+  SPEED_EVENT,
   RESET_BEST_SCORE_EVENT,
 } = require("../../.test-dist/companion/contracts.js");
 const {
   createCompanionRuntimeStore,
   parseCompanionStatus,
   resetBestScore,
+  requestSpeed,
 } = require("../../.test-dist/companion/runtime.js");
 const {
+  SPEED_HINT,
+  bestScoreCaption,
   buildBoardGlyphRows,
   buildControlRows,
   buildGuideCards,
@@ -185,10 +190,15 @@ test("resetBestScore writes storage and dispatches the preserved browser event",
 
   assert.deepEqual(resetBestScore(window), {
     ok: true,
-    message: "Scores reset. New game started.",
+    message: "All three best scores reset. New game started.",
     variant: "info",
   });
-  assert.deepEqual(dispatched, ["hoppyroads.bestScore:0", RESET_BEST_SCORE_EVENT]);
+  assert.deepEqual(dispatched, [
+    "hoppyroads.bestScore.slow:0",
+    "hoppyroads.bestScore:0",
+    "hoppyroads.bestScore.fast:0",
+    RESET_BEST_SCORE_EVENT,
+  ]);
 });
 
 test("resetBestScore reports an error when storage access fails", () => {
@@ -203,7 +213,7 @@ test("resetBestScore reports an error when storage access fails", () => {
 
   assert.deepEqual(resetBestScore(window), {
     ok: false,
-    message: "Could not reset scores on this device.",
+    message: "Could not reset all three best scores on this device.",
     variant: "error",
   });
 });
@@ -219,4 +229,45 @@ test("launch-source routing and companion content map to the new tabs", () => {
   assert.equal(buildControlRows().length, 4);
   assert.equal(buildBoardGlyphRows().some((row) => row.glyph.includes("▲")), true);
   assert.equal(buildGuideCards().some((card) => card.title === "Progression & Persistence"), true);
+});
+
+test("speed stays null until reported and the request never changes the snapshot", () => {
+  const browser = createCompanionHarness({ bestScore: "12" });
+  browser.storage.set("hoppyroads.bestScore.fast", "30");
+  browser.storage.set("hoppyroads.bestScore.slow", "30");
+  const store = createCompanionRuntimeStore(browser);
+  const changes = [];
+  store.subscribe(() => changes.push(store.getSnapshot().speed));
+  assert.equal(store.getSnapshot().speed, null);
+  let request;
+  browser.window.addEventListener("hoppyroads:set-speed", (event) => { request = event.detail; });
+  requestSpeed("fast", browser.window);
+  assert.equal(SET_SPEED_EVENT, "hoppyroads:set-speed");
+  assert.deepEqual(request, { speed: "fast" });
+  assert.equal(store.getSnapshot().speed, null);
+  browser.window.dispatchEvent(new CustomEvent(SPEED_EVENT, { detail: { speed: "fast" } }));
+  assert.equal(store.getSnapshot().bestScore, 30);
+  browser.window.dispatchEvent(new CustomEvent(SPEED_EVENT, { detail: { speed: "slow" } }));
+  assert.deepEqual(changes, ["fast", "slow"]);
+  store.destroy();
+
+  browser.document.body.setAttribute("data-speed", "fast");
+  const lateStore = createCompanionRuntimeStore(browser);
+  assert.equal(lateStore.getSnapshot().speed, "fast");
+  assert.equal(lateStore.getSnapshot().bestScore, 30);
+  lateStore.destroy();
+});
+
+test("Overview and Guide describe the speed and score rules", () => {
+  assert.equal(SPEED_HINT, "Changing the speed starts a new run. Each speed has its own best score.");
+  assert.equal(bestScoreCaption("fast"), "Saved for Fast speed");
+  assert.equal(bestScoreCaption("normal"), "Saved for Normal speed");
+  assert.equal(bestScoreCaption("slow"), "Saved for Slow speed");
+  assert.equal(bestScoreCaption(null), "Saved across sessions");
+  const guide = buildGuideCards().find((card) => card.title === "Progression & Persistence");
+  assert.deepEqual(guide.bullets, [
+    "Each crossing raises the level and speeds up the road, up to what the glasses can show evenly.",
+    "The chosen speed and each speed’s best score are kept between launches.",
+    "Reset Scores clears all three best scores and starts a new run.",
+  ]);
 });

@@ -9,6 +9,42 @@ const {
   advanceTick,
 } = require("../../.test-dist/game/engine.js");
 
+const { parseGameSpeed, tickMsFor } = require("../../.test-dist/game/speed.js");
+
+test("Normal road steps stay even at levels 1 through 14", () => {
+  const expected = [680, 648, 462, 438, 414, 260, 244, 228, 212, 196, 180, 180, 180, 180];
+  let state = createInitialState(4);
+  for (const [index, step] of expected.entries()) {
+    assert.equal(state.level, index + 1);
+    const tickMs = tickMsFor(state, "normal");
+    assert.equal(tickMs, state.tickIntervalMs);
+    for (const lane of state.lanes.filter((lane) => lane.type === "road")) {
+      assert.equal(tickMs * lane.speedTicks, step);
+      assert.ok(lane.speedTicks >= 2);
+    }
+    state = applyInput({ ...state, playerY: 1, playerX: 7 }, "move_up", 12);
+  }
+});
+
+test("speed factors respect the 170 ms floor for the fastest road lane", () => {
+  const state = createInitialState(4);
+  assert.equal(tickMsFor(state, "slow"), 170 * 1.35);
+  assert.equal(tickMsFor(state, "normal"), 170);
+  assert.equal(tickMsFor(state, "fast"), 170 * 0.75);
+  state.tickIntervalMs = 90;
+  state.lanes[1].speedTicks = 2;
+  assert.equal(tickMsFor(state, "fast"), 85);
+  assert.equal(tickMsFor(state, "normal"), 90);
+  assert.equal(tickMsFor(state, "slow"), 90 * 1.35);
+});
+
+test("unknown speeds fall back to Normal", () => {
+  for (const value of [null, undefined, "", "FAST", "turbo", 1, {}, "constructor"]) {
+    assert.equal(parseGameSpeed(value), "normal");
+  }
+  for (const speed of ["slow", "normal", "fast"]) assert.equal(parseGameSpeed(speed), speed);
+});
+
 function forceRoadCollisionState(seed = 7) {
   const state = createInitialState(seed);
   const targetY = 4;

@@ -128,18 +128,48 @@ test("updateText returns false when sdk bridge is missing", async () => {
   assert.equal(ok, false);
 });
 
-test("high-priority input update is not displaced by lower-priority tick update", async () => {
-  const transport = new Transport();
-  const fake = createFakeSdkBridge({ delayMs: 8 });
-  transport.setBridge(fake);
+async function flushSends() {
+  await new Promise((resolve) => setImmediate(resolve));
+}
 
-  const p1 = transport.updateText(2, "screen", "tick-0", "tick");
-  const p2 = transport.updateText(2, "screen", "input-1", "input");
-  const p3 = transport.updateText(2, "screen", "tick-2", "tick");
+function timerTest(name, run) {
+  test(name, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    setPerfNowProvider(() => Date.now());
+    const transport = new Transport();
+    const fake = createFakeSdkBridge();
+    transport.setBridge(fake);
+    const send = (content, priority = "tick") => transport.updateText(2, "screen", content, priority);
+    const wait = async (ms) => {
+      t.mock.timers.tick(ms);
+      await flushSends();
+    };
+    try {
+      await run({ transport, fake, send, wait, t });
+    } finally {
+      transport.dropQueue();
+      setPerfNowProvider(null);
+      resetPerfLogState();
+    }
+  });
+}
 
-  await Promise.all([p1, p2, p3]);
-  await new Promise((r) => setTimeout(r, 30));
-  assert.deepEqual(fake.sent, ["tick-0", "input-1"]);
+timerTest("queued input keeps its priority and takes the newest tick", async ({ transport, fake, send, wait }) => {
+  fake.textContainerUpgrade = async (payload) => {
+    fake.sent.push(payload.content);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return true;
+  };
+  await send("tick-0");
+  await send("input-1", "input");
+  const priority = transport.queuedText.priority;
+  assert.equal(await send("tick-2"), true);
+  assert.equal(transport.queuedText.priority, priority);
+  assert.equal(transport.queuedText.content, "tick-2");
+  assert.equal(transport.deferredTimer, null);
+  await wait(10);
+  await wait(10);
+  assert.deepEqual(fake.sent, ["tick-0", "tick-2"]);
 });
 
 test("in-flight duplicate payload cancels stale queued update", async () => {
@@ -171,23 +201,107 @@ test("updateText skips unchanged content while idle", async () => {
   assert.deepEqual(fake.sent, ["same", "different"]);
 });
 
-test("recent input suppresses near-term tick update", async () => {
-  await withFakeClock(async (clock) => {
-    const transport = new Transport();
-    const fake = createFakeSdkBridge();
-    transport.setBridge(fake);
+timerTest("recent input defers only the newest tick until 85 ms", async ({ fake, send, wait }) => {
+  await send("input-0", "input");
+  await wait(20);
+  assert.equal(await send("tick-1"), true);
+  await wait(30);
+  assert.equal(await send("tick-2"), true);
+  await wait(34);
+  assert.deepEqual(fake.sent, ["input-0"]);
+  await wait(1);
+  await wait(200);
+  assert.deepEqual(fake.sent, ["input-0", "tick-2"]);
+});
 
-    await transport.updateText(2, "screen", "input-0", "input");
-    await new Promise((r) => setTimeout(r, 1));
-    clock.advance(20);
-    await transport.updateText(2, "screen", "tick-1", "tick");
-    await new Promise((r) => setTimeout(r, 1));
-    clock.advance(90);
-    await transport.updateText(2, "screen", "tick-2", "tick");
-    await new Promise((r) => setTimeout(r, 5));
+timerTest("ticks inside 150 ms deliver the newest at the deadline", async ({ fake, send, wait }) => {
+  await send("tick-0");
+  await wait(20);
+  await send("tick-1");
+  await wait(100);
+  await send("tick-2");
+  await wait(29);
+  assert.deepEqual(fake.sent, ["tick-0"]);
+  await wait(1);
+  assert.deepEqual(fake.sent, ["tick-0", "tick-2"]);
+  await send("tick-3");
+  await wait(149);
+  assert.deepEqual(fake.sent, ["tick-0", "tick-2"]);
+  await wait(1);
+  assert.deepEqual(fake.sent, ["tick-0", "tick-2", "tick-3"]);
+});
 
-    assert.deepEqual(fake.sent, ["input-0", "tick-2"]);
+timerTest("the later of the two limits wins", async ({ fake, send, wait }) => {
+  await send("A");
+  await wait(100);
+  await send("B", "input");
+  await wait(10);
+  await send("C");
+  await wait(74);
+  assert.deepEqual(fake.sent, ["A", "B"]);
+  await wait(1);
+  assert.deepEqual(fake.sent, ["A", "B", "C"]);
+});
+
+timerTest("input replaces a deferred tick immediately", async ({ fake, send, wait }) => {
+  await send("A");
+  await wait(20);
+  await send("B");
+  await send("C", "input");
+  await flushSends();
+  assert.deepEqual(fake.sent, ["A", "C"]);
+  await wait(200);
+  assert.deepEqual(fake.sent, ["A", "C"]);
+});
+
+timerTest("returning to A cancels deferred B", async ({ fake, send, wait }) => {
+  await send("A");
+  await wait(20);
+  await send("B");
+  assert.equal(await send("A"), true);
+  await wait(200);
+  assert.deepEqual(fake.sent, ["A"]);
+});
+
+for (const method of ["discardInFlight", "dropQueue"]) {
+  timerTest(`${method} cancels the deferred tick and its timer`, async ({ transport, fake, send, wait, t }) => {
+    await send("A");
+    await wait(20);
+    await send("B");
+    const timer = transport.deferredTimer;
+    assert.notEqual(timer, null);
+    const clear = t.mock.method(globalThis, "clearTimeout");
+    transport[method]();
+    assert.equal(clear.mock.calls[0].arguments[0], timer);
+    assert.equal(transport.deferredTimer, null);
+    await wait(200);
+    assert.deepEqual(fake.sent, ["A"]);
   });
+}
+
+timerTest("discardInFlight clears the queued frame behind an active send", async ({ transport, fake, send, wait }) => {
+  let finish;
+  fake.textContainerUpgrade = (payload) => {
+    fake.sent.push(payload.content);
+    return new Promise((resolve) => { finish = resolve; });
+  };
+  await send("A");
+  await flushSends();
+  await send("B", "input");
+  transport.discardInFlight();
+  finish(true);
+  await wait(200);
+  assert.deepEqual(fake.sent, ["A"]);
+  assert.equal(transport.isBusy(), false);
+});
+
+timerTest("cleanup before SDK dispatch cancels the reserved frame", async ({ transport, fake, send, wait }) => {
+  const accepted = send("old");
+  transport.dropQueue();
+  assert.equal(await accepted, true);
+  await send("new", "input");
+  await wait(200);
+  assert.deepEqual(fake.sent, ["new"]);
 });
 
 test("transport stats track minSend across sends", async () => {
@@ -244,48 +358,14 @@ test("dropQueue clears pending payload and dedupe baseline", async () => {
   assert.deepEqual(fake.sent, ["A", "A"]);
 });
 
-test("onDegraded fires after 3 consecutive text timeouts", async () => {
-  const transport = new Transport();
-  const hangingBridge = {
-    async createStartUpPageContainer() {
-      return 0;
-    },
-    async rebuildPageContainer() {
-      return true;
-    },
-    async textContainerUpgrade() {
-      // Never resolves — simulates a hung BLE hop.
-      await new Promise(() => {});
-      return true;
-    },
-    async shutDownPageContainer() {
-      return true;
-    },
-    async setLocalStorage() {
-      return true;
-    },
-    async getLocalStorage() {
-      return null;
-    },
-  };
-  transport.setBridge(hangingBridge);
-
+timerTest("onDegraded fires after 3 consecutive text timeouts", async ({ transport, fake, send, wait }) => {
+  fake.textContainerUpgrade = () => new Promise(() => {});
   let degradedCount = 0;
-  transport.onDegraded(() => {
-    degradedCount += 1;
-  });
-
-  // Need 3 distinct payloads (dedupe would skip identical strings).
-  // The transport timeout is 4000ms — we don't want to actually wait that
-  // long in tests, so instead we exercise the degraded codepath by simulating
-  // 3 timeout failures via direct API.
+  transport.onDegraded(() => { degradedCount += 1; });
   for (let i = 0; i < 3; i++) {
-    transport.updateText(2, "screen", `payload-${i}`);
+    await send(`payload-${i}`);
+    await flushSends();
+    await wait(4000);
+    assert.equal(degradedCount, i === 2 ? 1 : 0);
   }
-
-  // We can't realistically wait 12s for real timeouts in unit tests; instead,
-  // verify the `onDegraded` plumbing wires up cleanly. The real-world timeout
-  // path is covered manually.
-  assert.equal(typeof transport.onDegraded === "function", true);
-  assert.equal(degradedCount, 0); // Real timeouts haven't fired yet.
 });

@@ -76,7 +76,7 @@ function parsePerfLog(text) {
 
     const bridgeSummary = safeRegex(
       line,
-      /\[HoppyRoads\]\[Perf\]\[Bridge\] sends=(?<sends>\d+) avgSend=(?<avgSend>[0-9.]+)ms maxSend=(?<maxSend>[0-9.]+)ms(?: minSend=(?<minSend>[0-9.]+)ms)? avgQueue=(?<avgQueue>[0-9.]+)ms maxQueue=(?<maxQueue>[0-9.]+)ms coalesced=(?<coalesced>\d+) skippedSame=(?<skippedSame>\d+)(?: droppedLowPri=(?<droppedLowPri>\d+))?(?: dropRecentInputTick=(?<dropRecentInputTick>\d+))? failed=(?<failed>\d+)/,
+      /\[HoppyRoads\]\[Perf\]\[Bridge\] sends=(?<sends>\d+) avgSend=(?<avgSend>[0-9.]+)ms maxSend=(?<maxSend>[0-9.]+)ms(?: minSend=(?<minSend>[0-9.]+)ms)? avgQueue=(?<avgQueue>[0-9.]+)ms maxQueue=(?<maxQueue>[0-9.]+)ms coalesced=(?<coalesced>\d+) skippedSame=(?<skippedSame>\d+)(?: droppedLowPri=(?<droppedLowPri>\d+))?(?: dropRecentInputTick=(?<dropRecentInputTick>\d+))?(?: deferredTickInterval=(?<deferredTickInterval>\d+))?(?: deferredRecentInputTick=(?<deferredRecentInputTick>\d+))? failed=(?<failed>\d+)/,
     );
     if (bridgeSummary) {
       bridge.push({
@@ -88,6 +88,8 @@ function parsePerfLog(text) {
         maxQueue: toNum(bridgeSummary.maxQueue),
         coalesced: Number.parseInt(bridgeSummary.coalesced, 10),
         skippedSame: Number.parseInt(bridgeSummary.skippedSame, 10),
+        deferredTickInterval: Number.parseInt(bridgeSummary.deferredTickInterval || "0", 10),
+        deferredRecentInputTick: Number.parseInt(bridgeSummary.deferredRecentInputTick || "0", 10),
         droppedLowPri: Number.parseInt(bridgeSummary.droppedLowPri || "0", 10),
         dropRecentInputTick: Number.parseInt(bridgeSummary.dropRecentInputTick || "0", 10),
         failed: Number.parseInt(bridgeSummary.failed, 10),
@@ -181,6 +183,8 @@ function parsePerfLog(text) {
       sends: bridgeSends,
       failed: bridgeFailed,
       coalesced: bridgeCoalesced,
+      deferredTickInterval: bridge.reduce((sum, item) => sum + item.deferredTickInterval, 0),
+      deferredRecentInputTick: bridge.reduce((sum, item) => sum + item.deferredRecentInputTick, 0),
       droppedLowPri: bridgeDroppedLowPri,
       droppedRecentInputTick: bridgeDropRecentInputTick,
       weightedAvgSendMs: weightedAverage(bridge, "avgSend", "sends"),

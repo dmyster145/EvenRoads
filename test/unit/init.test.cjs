@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { OsEventTypeList } = require("@evenrealities/even_hub_sdk");
-const { LAUNCH_SOURCE_EVENT } = require("../../.test-dist/companion/contracts.js");
+const { LAUNCH_SOURCE_EVENT, SPEED_EVENT, SET_SPEED_EVENT, RESET_BEST_SCORE_EVENT } = require("../../.test-dist/companion/contracts.js");
 const { setPerfNowProvider, resetPerfLogState } = require("../../.test-dist/perf/log.js");
 const { resetInputMapperState } = require("../../.test-dist/input/mapper.js");
 
@@ -657,4 +657,222 @@ test("FOREGROUND_EXIT pauses runtime; FOREGROUND_ENTER resumes", async () => {
       global.document = originalDocument;
     }
   });
+});
+
+function runtimeTest(name, run) {
+  test(name, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1000 });
+    setPerfNowProvider(() => Date.now());
+    resetPerfLogState();
+    const browser = createBrowserHarness({
+      "hoppyroads.speed": "normal",
+      "hoppyroads.bestScore": "12",
+      "hoppyroads.bestScore.slow": "8",
+      "hoppyroads.bestScore.fast": "30",
+    });
+    const originalWindow = global.window;
+    const originalDocument = global.document;
+    global.window = browser.window;
+    global.document = browser.document;
+    const FakeBridge = makeFakeBridgeClass();
+    const bridge = new FakeBridge();
+    const { createRuntime } = require("../../.test-dist/app/runtime.js");
+    const runtime = createRuntime({ bridge, glyphProfile: "device" });
+    const reads = [];
+    const writes = [];
+    const reports = [];
+    const { readStorage, writeStorage } = bridge.transport;
+    bridge.transport.readStorage = async (key) => {
+      reads.push(key);
+      return readStorage(key);
+    };
+    bridge.transport.writeStorage = async (key, value) => {
+      writes.push([key, value]);
+      return writeStorage(key, value);
+    };
+    browser.window.addEventListener(SPEED_EVENT, (event) => {
+      reports.push([event.detail.speed, browser.status.textContent]);
+    });
+    const choose = (speed) => browser.window.dispatchEvent(new CustomEvent(SET_SPEED_EVENT, { detail: { speed } }));
+    const reset = () => browser.window.dispatchEvent(new Event(RESET_BEST_SCORE_EVENT));
+    const cross = () => {
+      const state = runtime.getGameState();
+      state.playerX = 7;
+      state.playerY = 1;
+      runtime.applyAction("move_up");
+      assert.equal(runtime.getGameState().score, 1);
+    };
+    try {
+      runtime.markPageReady();
+      await run({ t, browser, bridge, runtime, reads, writes, reports, choose, reset, cross });
+    } finally {
+      runtime.destroy();
+      global.window = originalWindow;
+      global.document = originalDocument;
+      setPerfNowProvider(null);
+      resetPerfLogState();
+    }
+  });
+}
+
+runtimeTest("startup reads speed and all scores in order before starting the run", async ({
+  browser, runtime, reads, reports, bridge, t,
+}) => {
+  browser.window.localStorage.setItem("hoppyroads.speed", "slow");
+  const starting = runtime.start();
+  assert.deepEqual(reads, ["hoppyroads.speed"]);
+  assert.equal(runtime.getRunState(), "stopped");
+  assert.equal(bridge.updateTextCalls.length, 0);
+  assert.equal(browser.body.getAttribute("data-speed"), null);
+  await starting;
+  assert.deepEqual(reads, [
+    "hoppyroads.speed", "hoppyroads.bestScore.slow", "hoppyroads.bestScore", "hoppyroads.bestScore.fast",
+  ]);
+  assert.equal(browser.body.getAttribute("data-speed"), "slow");
+  assert.equal(reports.length, 1);
+  assert.match(reports[0][1], /Best: 08/);
+  assert.match(bridge.updateTextCalls[0].content, /Best: 08/);
+  t.mock.timers.tick(229);
+  assert.equal(runtime.getGameState().tickCount, 0);
+  t.mock.timers.tick(1);
+  assert.equal(runtime.getGameState().tickCount, 1);
+});
+
+runtimeTest("a choice during loading wins over the stored speed", async ({
+  runtime, browser, bridge, reports, choose, writes,
+}) => {
+  const read = bridge.transport.readStorage;
+  let finish;
+  bridge.transport.readStorage = (key) => key === "hoppyroads.speed"
+    ? new Promise((resolve) => { finish = resolve; })
+    : read(key);
+  const starting = runtime.start();
+  choose("fast");
+  assert.equal(browser.body.getAttribute("data-speed"), "fast");
+  assert.equal(reports[0][0], "fast");
+  assert.equal(bridge.updateTextCalls.length, 0);
+  finish("slow");
+  await starting;
+  assert.equal(reports.at(-1)[0], "fast");
+  assert.match(reports.at(-1)[1], /Best: 30/);
+  assert.equal(runtime.getGameState().bestScore, 30);
+  assert.deepEqual(writes, [["hoppyroads.speed", "fast"]]);
+});
+
+runtimeTest("changing speed restarts once and preserves Fast 30 through a crossing", async ({
+  runtime, reads, writes, reports, choose, cross, browser,
+}) => {
+  await runtime.start();
+  const seed = runtime.getGameState().seed;
+  cross();
+  choose("fast");
+  assert.equal(runtime.getGameState().seed, seed + 1);
+  assert.equal(runtime.getGameState().score, 0);
+  assert.equal(runtime.getGameState().bestScore, 30);
+  assert.match(browser.status.textContent, /Best: 30/);
+  cross();
+  const crossed = runtime.getGameState();
+  choose("fast");
+  assert.equal(runtime.getGameState(), crossed);
+  assert.equal(crossed.bestScore, 30);
+  assert.equal(reports.length, 2);
+  choose("slow");
+  assert.equal(runtime.getGameState().bestScore, 8);
+  choose("normal");
+  assert.equal(runtime.getGameState().bestScore, 12);
+  await flushMicrotasks();
+  assert.equal(reads.length, 4);
+  assert.deepEqual(writes, [
+    ["hoppyroads.speed", "fast"], ["hoppyroads.speed", "slow"], ["hoppyroads.speed", "normal"],
+  ]);
+  assert.equal(browser.window.localStorage.getItem("hoppyroads.bestScore.fast"), "30");
+});
+
+runtimeTest("speed changes after a crash and while paused update the preview first", async ({
+  runtime, browser, bridge, reports, choose, reset, t,
+}) => {
+  await runtime.start();
+  runtime.getGameState().runState = "crashed!";
+  runtime.applyAction("move_up");
+  choose("slow");
+  assert.equal(runtime.getGameState().runState, "alive");
+  runtime.pause("overlay appeared");
+  const before = bridge.updateTextCalls.length;
+  choose("fast");
+  assert.equal(runtime.isPaused(), true);
+  assert.match(browser.status.textContent, /Best: 30/);
+  assert.match(reports.at(-1)[1], /Best: 30/);
+  reset();
+  assert.match(reports.at(-1)[1], /Best: 00/);
+  t.mock.timers.tick(2000);
+  assert.equal(runtime.isPaused(), true);
+  assert.equal(runtime.getGameState().tickCount, 0);
+  assert.equal(bridge.updateTextCalls.length, before);
+  await flushMicrotasks();
+});
+
+runtimeTest("a reset during loading discards all three stored scores", async ({
+  runtime, bridge, choose, reset, writes,
+}) => {
+  const read = bridge.transport.readStorage;
+  let finish;
+  bridge.transport.readStorage = (key) => key === "hoppyroads.bestScore.fast"
+    ? new Promise((resolve) => { finish = resolve; })
+    : read(key);
+  const starting = runtime.start();
+  await flushMicrotasks();
+  reset();
+  finish("30");
+  await starting;
+  await flushMicrotasks();
+  assert.deepEqual(writes, [
+    ["hoppyroads.bestScore.slow", "0"], ["hoppyroads.bestScore", "0"], ["hoppyroads.bestScore.fast", "0"],
+  ]);
+  for (const speed of ["normal", "slow", "fast"]) {
+    choose(speed);
+    assert.equal(runtime.getGameState().bestScore, 0);
+  }
+  await flushMicrotasks();
+});
+
+runtimeTest("score, speed and reset writes run one at a time in order", async ({
+  runtime, bridge, browser, choose, reset, cross, writes,
+}) => {
+  browser.window.localStorage.setItem("hoppyroads.bestScore", "0");
+  await runtime.start();
+  const write = bridge.transport.writeStorage;
+  let finish;
+  bridge.transport.writeStorage = async (key, value) => {
+    if (!finish) await new Promise((resolve) => { finish = resolve; });
+    await write(key, value);
+  };
+  cross();
+  choose("fast");
+  reset();
+  await flushMicrotasks();
+  assert.deepEqual(writes, []);
+  finish();
+  await flushMicrotasks(30);
+  assert.deepEqual(writes, [
+    ["hoppyroads.bestScore", "1"], ["hoppyroads.speed", "fast"],
+    ["hoppyroads.bestScore.slow", "0"], ["hoppyroads.bestScore", "0"], ["hoppyroads.bestScore.fast", "0"],
+  ]);
+  assert.equal(runtime.getGameState().bestScore, 0);
+  choose("normal");
+  assert.equal(runtime.getGameState().bestScore, 0);
+  await flushMicrotasks();
+  cross();
+  await flushMicrotasks();
+  assert.deepEqual(writes.at(-1), ["hoppyroads.bestScore", "1"]);
+});
+
+runtimeTest("input after a due tick preserves the next deadline", async ({ runtime, t }) => {
+  await runtime.start();
+  t.mock.timers.setTime(1200);
+  runtime.applyAction("move_right");
+  assert.equal(runtime.getGameState().tickCount, 1);
+  t.mock.timers.tick(139);
+  assert.equal(runtime.getGameState().tickCount, 1);
+  t.mock.timers.tick(1);
+  assert.equal(runtime.getGameState().tickCount, 2);
 });

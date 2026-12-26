@@ -28,7 +28,7 @@ const PRIORITY_TICK = 0;
 const PRIORITY_DEFAULT = 1;
 const PRIORITY_INPUT = 2;
 
-const INPUT_GUARD_TICK_DROP_MS = 85;
+const INPUT_GUARD_MS = 85;
 // Ceiling on how often tick-priority frames are admitted to the send queue.
 // The simulation tick rate accelerates with level (down to ~90ms), but BLE
 // cannot push a full-board text payload that fast; uncapped, the link
@@ -108,14 +108,15 @@ export class Transport {
   private isSendingText = false;
   private senderTask: Promise<void> | null = null;
   private queuedText: QueuedTextUpdate | null = null;
-  private inFlightText = "";
+  private deferredTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightText: string | null = null;
   private lastSentText = "";
   private discardNextResult = false;
   private consecutiveTimeouts = 0;
   private degradedSignaled = false;
   private readonly degradedListeners = new Set<DegradedListener>();
-  private lastInputEnqueueAtMs = 0;
-  private lastTickSendAtMs = 0;
+  private lastInputEnqueueAtMs = -Infinity;
+  private lastTickSendAtMs = -Infinity;
 
   private sendCount = 0;
   private sendTotalMs = 0;
@@ -127,11 +128,12 @@ export class Transport {
   private unchangedSkipCount = 0;
   private failedSendCount = 0;
   private timeoutCount = 0;
-  private droppedLowerPriorityCount = 0;
-  private droppedRecentInputTickCount = 0;
+  private deferredTickIntervalCount = 0;
+  private deferredRecentInputTickCount = 0;
   private lastStatsLogAtMs = perfNowMs();
 
   setBridge(bridge: EvenAppBridge | null): void {
+    if (!bridge) this.dropQueue();
     this.bridge = bridge;
   }
 
@@ -149,11 +151,15 @@ export class Transport {
   }
 
   /**
-   * Mark any in-flight send as no-op-on-resolve. Used on FG_EXIT or disconnect
-   * so a promise that may or may not eventually resolve doesn't update state.
+   * Forget everything not shown yet: the queued and the deferred picture are
+   * dropped, and an in-flight send becomes a no-op when it resolves. Used on
+   * FG_EXIT or disconnect, where that promise may never resolve.
    */
   discardInFlight(): void {
-    this.discardNextResult = true;
+    this.cancelDeferredTick();
+    this.queuedText = null;
+    this.discardNextResult = this.isSendingText;
+    this.inFlightText = null;
   }
 
   /**
@@ -161,9 +167,8 @@ export class Transport {
    * so the first send after reconnect isn't skipped as a duplicate.
    */
   dropQueue(): void {
-    this.queuedText = null;
+    this.discardInFlight();
     this.lastSentText = "";
-    this.inFlightText = "";
   }
 
   resetDegraded(): void {
@@ -296,6 +301,7 @@ export class Transport {
     priority: TextUpdatePriority = "default",
   ): Promise<boolean> {
     if (!this.bridge) return false;
+    this.cancelDeferredTick();
 
     if (content === this.lastSentText && !this.queuedText && !this.isSendingText) {
       if (this.perfEnabled) this.unchangedSkipCount += 1;
@@ -312,60 +318,58 @@ export class Transport {
 
     const now = perfNowMs();
     const nextPriority = toPriorityWeight(priority);
-    if (priority === "input") {
-      this.lastInputEnqueueAtMs = now;
-    } else if (
-      priority === "tick" &&
-      this.lastInputEnqueueAtMs > 0 &&
-      now - this.lastInputEnqueueAtMs < INPUT_GUARD_TICK_DROP_MS
-    ) {
-      // Protect fresh input responsiveness by suppressing near-term tick churn.
-      if (this.perfEnabled) this.droppedRecentInputTickCount += 1;
-      this.maybeLogTransportStats();
-      return true;
-    }
+    if (priority === "input") this.lastInputEnqueueAtMs = now;
 
-    if (
-      priority === "tick" &&
-      this.lastTickSendAtMs > 0 &&
-      now - this.lastTickSendAtMs < MIN_TICK_SEND_INTERVAL_MS
-    ) {
-      // Frame-rate cap: the sim ticks faster than BLE can transmit at higher
-      // levels. Drop the intermediate tick frame — local state already moved
-      // on; the next admitted frame reflects it.
-      this.maybeLogTransportStats();
-      return true;
-    }
-    if (priority === "tick") {
-      this.lastTickSendAtMs = now;
-    }
-
-    if (this.queuedText) {
-      if (this.queuedText.content === content) {
-        if (this.perfEnabled) this.unchangedSkipCount += 1;
-        this.maybeLogTransportStats();
-        return true;
-      }
-
-      if (this.queuedText.priority > nextPriority) {
-        if (this.perfEnabled) this.droppedLowerPriorityCount += 1;
-        this.maybeLogTransportStats();
-        return true;
-      }
-
-      if (this.perfEnabled) this.coalescedCount += 1;
-    }
-
-    this.queuedText = {
+    const update: QueuedTextUpdate = {
       id: containerID,
       name: containerName,
       content,
       enqueuedAtMs: now,
       priority: nextPriority,
     };
+    if (this.queuedText) {
+      update.priority = Math.max(this.queuedText.priority, nextPriority);
+      if (this.queuedText.content === content) {
+        this.queuedText.priority = update.priority;
+        if (this.perfEnabled) this.unchangedSkipCount += 1;
+        this.maybeLogTransportStats();
+        return true;
+      }
+      if (this.perfEnabled) this.coalescedCount += 1;
+    } else if (priority === "tick") {
+      const inputDue = this.lastInputEnqueueAtMs + INPUT_GUARD_MS;
+      const tickDue = this.lastTickSendAtMs + MIN_TICK_SEND_INTERVAL_MS;
+      const delay = Math.max(inputDue, tickDue) - now;
+      if (delay > 0) {
+        if (this.perfEnabled) {
+          if (inputDue > now) this.deferredRecentInputTickCount += 1;
+          if (tickDue > now) this.deferredTickIntervalCount += 1;
+        }
+        this.deferredTimer = setTimeout(() => {
+          this.deferredTimer = null;
+          if (!this.bridge) return;
+          update.enqueuedAtMs = perfNowMs();
+          this.enqueueText(update, "tick");
+        }, Math.ceil(delay));
+        this.maybeLogTransportStats();
+        return true;
+      }
+    }
 
-    void this.ensureSenderTask();
+    this.enqueueText(update, priority);
     return true;
+  }
+
+  private cancelDeferredTick(): void {
+    if (this.deferredTimer === null) return;
+    clearTimeout(this.deferredTimer);
+    this.deferredTimer = null;
+  }
+
+  private enqueueText(update: QueuedTextUpdate, priority: TextUpdatePriority): void {
+    if (priority === "tick") this.lastTickSendAtMs = update.enqueuedAtMs;
+    this.queuedText = update;
+    void this.ensureSenderTask();
   }
 
   private ensureSenderTask(): Promise<void> {
@@ -379,9 +383,14 @@ export class Transport {
     this.inFlightText = first.content;
     // Defer transport work to a microtask so input/render paths do not pay sync send overhead.
     this.senderTask = Promise.resolve()
-      .then(() => this.runSendLoop(first))
+      .then(() => {
+        // Cleanup can invalidate the reserved frame before the SDK call starts.
+        if (this.discardNextResult) return;
+        return this.runSendLoop(first);
+      })
       .finally(() => {
-        this.inFlightText = "";
+        this.discardNextResult = false;
+        this.inFlightText = null;
         this.isSendingText = false;
         this.senderTask = null;
         if (this.queuedText && this.bridge) {
@@ -493,8 +502,8 @@ export class Transport {
       this.unchangedSkipCount === 0 &&
       this.failedSendCount === 0 &&
       this.timeoutCount === 0 &&
-      this.droppedLowerPriorityCount === 0 &&
-      this.droppedRecentInputTickCount === 0
+      this.deferredTickIntervalCount === 0 &&
+      this.deferredRecentInputTickCount === 0
     ) {
       this.lastStatsLogAtMs = now;
       return;
@@ -507,8 +516,8 @@ export class Transport {
       () =>
         `[HoppyRoads][Perf][Bridge] sends=${this.sendCount} avgSend=${avgSendMs.toFixed(1)}ms maxSend=${this.sendMaxMs.toFixed(1)}ms minSend=${minSendMs.toFixed(1)}ms ` +
         `avgQueue=${avgQueueMs.toFixed(1)}ms maxQueue=${this.queueDelayMaxMs.toFixed(1)}ms ` +
-        `coalesced=${this.coalescedCount} skippedSame=${this.unchangedSkipCount} droppedLowPri=${this.droppedLowerPriorityCount} ` +
-        `dropRecentInputTick=${this.droppedRecentInputTickCount} failed=${this.failedSendCount} timeouts=${this.timeoutCount} ` +
+        `coalesced=${this.coalescedCount} skippedSame=${this.unchangedSkipCount} deferredTickInterval=${this.deferredTickIntervalCount} ` +
+        `deferredRecentInputTick=${this.deferredRecentInputTickCount} failed=${this.failedSendCount} timeouts=${this.timeoutCount} ` +
         `consecutiveTimeouts=${this.consecutiveTimeouts}`,
     );
 
@@ -522,8 +531,8 @@ export class Transport {
     this.unchangedSkipCount = 0;
     this.failedSendCount = 0;
     this.timeoutCount = 0;
-    this.droppedLowerPriorityCount = 0;
-    this.droppedRecentInputTickCount = 0;
+    this.deferredTickIntervalCount = 0;
+    this.deferredRecentInputTickCount = 0;
     this.lastStatsLogAtMs = now;
   }
 

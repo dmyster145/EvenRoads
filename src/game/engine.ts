@@ -78,7 +78,7 @@ function createLane(row: number, width: number, level: number, rng: () => number
   }
 
   const density = clamp(0.23 + level * 0.015, 0.2, 0.45);
-  const speedTicks = clamp(4 - Math.floor(level / 3), 1, 4);
+  const speedTicks = clamp(4 - Math.floor(level / 3), 2, 4);
   // Alternate road flow by row so adjacent lanes move in opposite directions.
   const direction = row % 2 === 0 ? -1 : 1;
   return {

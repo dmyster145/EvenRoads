@@ -1,4 +1,5 @@
 import type { LaunchSource } from "@evenrealities/even_hub_sdk";
+import type { GameSpeed } from "../game/speed";
 import type { CompanionTab } from "./contracts";
 
 export type CompanionIconKey =
@@ -32,6 +33,13 @@ export interface CompanionGlyphRow {
 export interface GuideCardModel {
   title: string;
   bullets: string[];
+}
+
+export const SPEED_LABELS: Record<GameSpeed, string> = { slow: "Slow", normal: "Normal", fast: "Fast" };
+export const SPEED_HINT = "Changing the speed starts a new run. Each speed has its own best score.";
+
+export function bestScoreCaption(speed: GameSpeed | null): string {
+  return speed ? `Saved for ${SPEED_LABELS[speed]} speed` : "Saved across sessions";
 }
 
 export function formatScore(value: number): string {
@@ -196,9 +204,9 @@ export function buildGuideCards(): GuideCardModel[] {
     {
       title: "Progression & Persistence",
       bullets: [
-        "Each crossing increases the level and speeds up lane updates down to a minimum interval floor.",
-        "Only best score persists between launches. Current position, level, and board layout do not resume.",
-        "Reset Scores clears the live run and stored best score together.",
+        "Each crossing raises the level and speeds up the road, up to what the glasses can show evenly.",
+        "The chosen speed and each speed’s best score are kept between launches.",
+        "Reset Scores clears all three best scores and starts a new run.",
       ],
     },
     {

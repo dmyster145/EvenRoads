@@ -32,10 +32,14 @@ import {
   IcStatusInfo,
   IcStatusSaved,
 } from "even-toolkit/web/icons/svg-icons";
+import { GAME_SPEEDS } from "../game/speed";
 import type { CompanionSnapshot, CompanionTab, ResetBestScoreResult } from "./contracts";
 import type { CompanionRuntimeStore } from "./runtime";
-import { createCompanionRuntimeStore, resetBestScore } from "./runtime";
+import { createCompanionRuntimeStore, requestSpeed, resetBestScore } from "./runtime";
 import {
+  SPEED_HINT,
+  SPEED_LABELS,
+  bestScoreCaption,
   buildBoardGlyphRows,
   buildControlRows,
   buildGuideCards,
@@ -221,10 +225,16 @@ function RunSummaryGrid({ snapshot }: { snapshot: CompanionSnapshot }): ReactEle
         <p className="mt-3 text-[48px] leading-none tracking-[-1.2px] text-text">
           {formatScore(snapshot.bestScore)}
         </p>
-        <p className="mt-3 text-[13px] tracking-[-0.13px] text-text-dim">Saved across sessions</p>
+        <p className="mt-3 text-[13px] tracking-[-0.13px] text-text-dim">{bestScoreCaption(snapshot.speed)}</p>
       </Card>
     </div>
   );
+}
+
+function buttonClassName(active: boolean): string {
+  return active
+    ? "h-11 rounded-[6px] bg-accent text-text-highlight shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]"
+    : "h-11 rounded-[6px] text-text-dim transition-colors enabled:hover:bg-surface-light enabled:hover:text-text";
 }
 
 function CompanionTabBar({
@@ -247,11 +257,7 @@ function CompanionTabBar({
               key={item.id}
               type="button"
               onClick={() => onNavigate(item.id)}
-              className={
-                active
-                  ? "h-11 rounded-[6px] bg-accent text-text-highlight shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]"
-                  : "h-11 rounded-[6px] text-text-dim transition-colors hover:bg-surface-light hover:text-text"
-              }
+              className={buttonClassName(active)}
             >
               {item.label}
             </button>
@@ -279,6 +285,28 @@ function OverviewTab({
       <SectionHeader title="Run Summary" />
       <RunSummaryGrid snapshot={snapshot} />
 
+      <SectionHeader title="Road Speed" />
+      <Card
+        padding="sm"
+        className={`bg-surface shadow-[0_8px_20px_rgba(0,0,0,0.04)] ${borderClassName()}`}
+      >
+        <div className="grid grid-cols-3 gap-1">
+          {GAME_SPEEDS.map((speed) => (
+            <button
+              key={speed}
+              type="button"
+              disabled={snapshot.speed === null}
+              aria-pressed={snapshot.speed === speed}
+              className={buttonClassName(snapshot.speed === speed)}
+              onClick={() => requestSpeed(speed)}
+            >
+              {SPEED_LABELS[speed]}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-[13px] tracking-[-0.13px] text-text-dim">{SPEED_HINT}</p>
+      </Card>
+
       <SectionHeader title="Quick Start" />
       <SettingsRows label="Start here" rows={buildOverviewQuickStart(snapshot.launchSource)} />
 
@@ -288,7 +316,7 @@ function OverviewTab({
         className={`mb-3 bg-surface shadow-[0_8px_20px_rgba(0,0,0,0.04)] ${borderClassName()}`}
       >
         <p className="text-[15px] tracking-[-0.15px] text-text">
-          Reset clears the live run and the persisted best score together.
+          Reset Scores clears all three best scores and starts a new run.
         </p>
         <p className="mt-1 text-[13px] tracking-[-0.13px] text-text-dim">
           Use this when you want a clean scoreboard before handing the glasses to someone else.
@@ -426,7 +454,7 @@ function CompanionShell({ runtime }: { runtime: CompanionRuntimeStore }): ReactE
         onClose={() => setConfirmResetOpen(false)}
         onConfirm={handleConfirmReset}
         title="Reset scores?"
-        description="This clears both the live run and the saved best score."
+        description="This clears the best scores for Slow, Normal, and Fast and starts a new run."
         confirmLabel="Reset"
         cancelLabel="Cancel"
         variant="danger"

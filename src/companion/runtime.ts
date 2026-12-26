@@ -1,11 +1,19 @@
 import type { LaunchSource } from "@evenrealities/even_hub_sdk";
-import { BEST_SCORE_STORAGE_KEY, loadPersistedBestScore } from "../app/best-score-storage";
+import { GAME_SPEEDS, type GameSpeed } from "../game/speed";
+import { bestScoreKey, loadPersistedBestScore } from "../app/best-score-storage";
 import type {
   CompanionSnapshot,
   LaunchSourceEventDetail,
   ResetBestScoreResult,
+  SpeedEventDetail,
 } from "./contracts";
-import { LAUNCH_SOURCE_EVENT, RESET_BEST_SCORE_EVENT } from "./contracts";
+import {
+  LAUNCH_SOURCE_EVENT,
+  RESET_BEST_SCORE_EVENT,
+  SET_SPEED_EVENT,
+  SPEED_ATTRIBUTE,
+  SPEED_EVENT,
+} from "./contracts";
 
 interface TextNodeLike {
   textContent: string | null;
@@ -78,7 +86,10 @@ function parseScoreMatch(statusText: string, regex: RegExp): number | null {
   return normalizeScore(Number(match[1]));
 }
 
-export function parseCompanionStatus(statusText: string, fallbackBestScore = 0): Omit<CompanionSnapshot, "launchSource"> {
+export function parseCompanionStatus(
+  statusText: string,
+  fallbackBestScore = 0,
+): Omit<CompanionSnapshot, "launchSource" | "speed"> {
   const score = parseScoreMatch(statusText, SCORE_RE) ?? 0;
   const bestScore = parseScoreMatch(statusText, BEST_RE) ?? normalizeScore(fallbackBestScore);
   const stateMatch = statusText.match(STATE_RE);
@@ -98,17 +109,28 @@ export function parseCompanionStatus(statusText: string, fallbackBestScore = 0):
   };
 }
 
-function buildSnapshot(documentLike: DocumentLike, windowLike: WindowLike): CompanionSnapshot {
+function readSpeed(documentLike: DocumentLike): GameSpeed | null {
+  const value = documentLike.body?.getAttribute?.(SPEED_ATTRIBUTE);
+  return GAME_SPEEDS.find((speed) => speed === value) ?? null;
+}
+
+function buildSnapshot(
+  documentLike: DocumentLike,
+  windowLike: WindowLike,
+  speed: GameSpeed | null = readSpeed(documentLike),
+): CompanionSnapshot {
   const statusText = documentLike.getElementById("status")?.textContent ?? "";
-  const fallbackBestScore = loadPersistedBestScore(getLocalStorage(windowLike));
+  const fallbackBestScore = loadPersistedBestScore(getLocalStorage(windowLike), speed ?? "normal");
   return {
     ...parseCompanionStatus(statusText, fallbackBestScore),
     launchSource: readLaunchSource(documentLike),
+    speed,
   };
 }
 
 function snapshotsEqual(a: CompanionSnapshot, b: CompanionSnapshot): boolean {
   return (
+    a.speed === b.speed &&
     a.score === b.score &&
     a.bestScore === b.bestScore &&
     a.runState === b.runState &&
@@ -120,6 +142,10 @@ function snapshotsEqual(a: CompanionSnapshot, b: CompanionSnapshot): boolean {
 function extractLaunchSourceFromEvent(event: Event): LaunchSource | null {
   const detail = (event as CustomEvent<LaunchSourceEventDetail | undefined>).detail;
   return launchSourceFromValue(detail?.launchSource);
+}
+
+export function requestSpeed(speed: GameSpeed, windowLike: WindowLike = window): void {
+  windowLike.dispatchEvent?.(new CustomEvent(SET_SPEED_EVENT, { detail: { speed } }));
 }
 
 function createResetEvent(): Event | null {
@@ -136,7 +162,7 @@ export function resetBestScore(windowLike: WindowLike = window): ResetBestScoreR
   try {
     const storage = windowLike.localStorage;
     if (!storage) throw new Error("storage unavailable");
-    storage.setItem(BEST_SCORE_STORAGE_KEY, "0");
+    for (const speed of GAME_SPEEDS) storage.setItem(bestScoreKey(speed), "0");
     const event = createResetEvent();
     if (!event || typeof windowLike.dispatchEvent !== "function") {
       throw new Error("event dispatch unavailable");
@@ -144,13 +170,13 @@ export function resetBestScore(windowLike: WindowLike = window): ResetBestScoreR
     windowLike.dispatchEvent(event);
     return {
       ok: true,
-      message: "Scores reset. New game started.",
+      message: "All three best scores reset. New game started.",
       variant: "info",
     };
   } catch {
     return {
       ok: false,
-      message: "Could not reset scores on this device.",
+      message: "Could not reset all three best scores on this device.",
       variant: "error",
     };
   }
@@ -171,8 +197,8 @@ export function createCompanionRuntimeStore(
   let snapshot = buildSnapshot(documentLike, windowLike);
   const listeners = new Set<() => void>();
 
-  const emitIfChanged = (): void => {
-    const next = buildSnapshot(documentLike, windowLike);
+  const emitIfChanged = (speed = snapshot.speed): void => {
+    const next = buildSnapshot(documentLike, windowLike, speed);
     if (snapshotsEqual(snapshot, next)) return;
     snapshot = next;
     for (const listener of [...listeners]) listener();
@@ -188,6 +214,13 @@ export function createCompanionRuntimeStore(
     for (const listener of [...listeners]) listener();
   };
 
+  const onSpeed: EventListener = (event) => {
+    const detail = (event as CustomEvent<SpeedEventDetail>).detail;
+    const speed = GAME_SPEEDS.find((value) => value === detail?.speed) ?? readSpeed(documentLike);
+    if (speed) emitIfChanged(speed);
+  };
+
+  windowLike.addEventListener?.(SPEED_EVENT, onSpeed);
   windowLike.addEventListener?.(LAUNCH_SOURCE_EVENT, onLaunchSource);
 
   const statusRoot = documentLike.getElementById("status");
@@ -217,6 +250,7 @@ export function createCompanionRuntimeStore(
     destroy() {
       observer?.disconnect();
       listeners.clear();
+      windowLike.removeEventListener?.(SPEED_EVENT, onSpeed);
       windowLike.removeEventListener?.(LAUNCH_SOURCE_EVENT, onLaunchSource);
     },
   };

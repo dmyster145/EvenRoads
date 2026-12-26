@@ -15,6 +15,14 @@ import type { RoadsBridge } from "../evenhub/bridge";
 import type { TextUpdatePriority } from "../evenhub/transport";
 import { CONTAINER_ID_TEXT, CONTAINER_NAME_TEXT } from "../evenhub/page";
 import { advanceTick, applyInput, createInitialState } from "../game/engine";
+import { GAME_SPEEDS, parseGameSpeed, tickMsFor, type GameSpeed } from "../game/speed";
+import {
+  RESET_BEST_SCORE_EVENT,
+  SET_SPEED_EVENT,
+  SPEED_ATTRIBUTE,
+  SPEED_EVENT,
+  type SpeedEventDetail,
+} from "../companion/contracts";
 import type { GameState, InputAction } from "../game/types";
 import {
   getLastInputTrace,
@@ -29,6 +37,8 @@ import { resolveRenderGlyphProfile, type RenderGlyphProfile } from "../render/di
 import { createTickSource, type TickSource } from "./tick-source";
 import { advanceDueTicks } from "./tick-timeline";
 import { loadBestScoreFromBridge, persistBestScoreToBridge } from "./best-score-storage";
+
+const SPEED_STORAGE_KEY = "hoppyroads.speed";
 
 type RenderReason = "startup" | "input" | "tick";
 const RENDER_REASON_STARTUP = 1;
@@ -127,7 +137,12 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   }
 
   let state: GameState = clampPlayerXToVisibleWidth(createInitialState(), glyphProfile);
-  let lastPersistedBestScore = state.bestScore;
+  let speed: GameSpeed | null = null;
+  let bestScores: Record<GameSpeed, number> = { slow: 0, normal: 0, fast: 0 };
+  let lastPersistedBestScores = { ...bestScores };
+  let scoresReset = false;
+  let loading = false;
+  let storageWrites = Promise.resolve();
   let lastLoggedLevel = state.level;
   let lastLoggedRunState: GameState["runState"] = state.runState;
   let crashBlinkTimer: ReturnType<typeof setInterval> | null = null;
@@ -199,10 +214,27 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }, CRASH_BLINK_INTERVAL_MS);
   }
 
+  function queueStorageWrite(write: () => Promise<void>): void {
+    storageWrites = storageWrites.then(write).catch((err) => {
+      console.error("[HoppyRoads] storage write failed", err);
+    });
+  }
+
+  function saveBestScore(forSpeed: GameSpeed, score: number): void {
+    lastPersistedBestScores[forSpeed] = score;
+    queueStorageWrite(() => persistBestScoreToBridge(score, bridge, forSpeed));
+  }
+
   function syncBestScorePersistence(nextState: GameState): void {
-    if (nextState.bestScore <= lastPersistedBestScore) return;
-    persistBestScoreToBridge(nextState.bestScore, bridge);
-    lastPersistedBestScore = nextState.bestScore;
+    if (!speed) return;
+    bestScores[speed] = nextState.bestScore;
+    if (nextState.bestScore > lastPersistedBestScores[speed]) {
+      saveBestScore(speed, nextState.bestScore);
+    }
+  }
+
+  function intervalMs(currentState: GameState): number {
+    return tickMsFor(currentState, speed ?? "normal");
   }
 
   // Game-state markers so a captured log can correlate a transport `degraded`
@@ -222,7 +254,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       lastLoggedLevel = state.level;
       perfLogLazy(
         () =>
-          `[HoppyRoads][Game] level ${prevLevel}->${state.level} score=${state.score} tickMs=${state.tickIntervalMs} runState=${state.runState}`,
+          `[HoppyRoads][Game] level ${prevLevel}->${state.level} score=${state.score} tickMs=${intervalMs(state)} runState=${state.runState}`,
       );
     }
   }
@@ -303,7 +335,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       nowMs,
       nextDueAtMs: nextTickDueAtMs,
       canAdvance: (currentState) => currentState.runState === "alive",
-      getIntervalMs: (currentState) => currentState.tickIntervalMs,
+      getIntervalMs: intervalMs,
       advance: (currentState) => {
         const nextTickState = clampPlayerXToVisibleWidth(advanceTick(currentState), glyphProfile);
         if (didTickChangeVisibleState(currentState, nextTickState)) {
@@ -461,7 +493,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
     const now = perfNowMs();
     if (resetPhase || nextTickDueAtMs <= 0) {
-      nextTickDueAtMs = now + state.tickIntervalMs;
+      nextTickDueAtMs = now + intervalMs(state);
     }
     tickSource.schedule(Math.max(0, nextTickDueAtMs - now));
   }
@@ -493,7 +525,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
 
     const prevRunState = state.runState;
-    const prevTickMs = state.tickIntervalMs;
+    const prevTickMs = intervalMs(state);
     const input = recordInput(action);
     state = applyInput(state, action, input.atMs, {
       maxPlayerX: maxPlayableX(state, glyphProfile),
@@ -504,46 +536,71 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     scheduleRender("input");
 
     const runStateChanged = prevRunState !== state.runState;
-    const tickChanged = prevTickMs !== state.tickIntervalMs;
-    scheduleTick(runStateChanged || tickChanged || advancedCount > 0);
+    const tickChanged = prevTickMs !== intervalMs(state);
+    scheduleTick(runStateChanged || tickChanged);
   }
 
-  function resetBestScore(): void {
+  function previewAndAnnounceSpeed(): void {
+    updatePreview(getCurrentDeviceText(), renderBrowserStatus(state, { glyphProfile }));
+    if (!speed) return;
+    if (typeof document !== "undefined") document.body?.setAttribute(SPEED_ATTRIBUTE, speed);
+    if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+      window.dispatchEvent(new CustomEvent(SPEED_EVENT, { detail: { speed } }));
+    }
+  }
+
+  function restartRun(): void {
     const restarted = clampPlayerXToVisibleWidth(createInitialState(state.seed + 1), glyphProfile);
-    lastPersistedBestScore = 0;
-    state = {
-      ...restarted,
-      bestScore: 0,
-      message: "New game.",
-    };
+    state = { ...restarted, bestScore: bestScores[speed ?? "normal"], message: "New game." };
     syncCrashBlink();
-    persistBestScoreToBridge(0, bridge);
+    previewAndAnnounceSpeed();
     if (runState === "running") {
       scheduleRender("input");
       scheduleTick(true);
     }
   }
 
+  function resetBestScore(): void {
+    scoresReset = true;
+    for (const key of GAME_SPEEDS) {
+      bestScores[key] = 0;
+      saveBestScore(key, 0);
+    }
+    restartRun();
+  }
+
+  function setSpeed(event: Event): void {
+    const next = parseGameSpeed((event as CustomEvent<SpeedEventDetail>).detail?.speed);
+    if (speed === next) return;
+    speed = next;
+    queueStorageWrite(() => bridge.transport.writeStorage(SPEED_STORAGE_KEY, next));
+    restartRun();
+  }
+
   if (typeof window !== "undefined") {
-    window.addEventListener("hoppyroads:reset-best-score", () => {
-      if (destroyed) return;
-      resetBestScore();
-    });
+    window.addEventListener(RESET_BEST_SCORE_EVENT, resetBestScore);
+    window.addEventListener(SET_SPEED_EVENT, setSpeed);
   }
 
   async function start(): Promise<void> {
-    if (destroyed) return;
-    const persistedBestScore = await loadBestScoreFromBridge(bridge);
-    if (persistedBestScore > state.bestScore) {
-      state = { ...state, bestScore: persistedBestScore };
-      lastPersistedBestScore = state.bestScore;
+    if (destroyed || loading || runState !== "stopped") return;
+    loading = true;
+    const storedSpeed = parseGameSpeed(await bridge.transport.readStorage(SPEED_STORAGE_KEY));
+    const loadedScores = { ...bestScores };
+    for (const key of GAME_SPEEDS) {
+      if (destroyed) return;
+      loadedScores[key] = await loadBestScoreFromBridge(bridge, key);
     }
-
-    const initialRenderOptions = { showCrashedState: crashBlinkVisible, glyphProfile };
-    const initialDeviceText = renderTextBoard(state, initialRenderOptions);
-    const initialStatusText = renderBrowserStatus(state, initialRenderOptions);
-    updatePreview(initialDeviceText, initialStatusText);
-
+    if (destroyed) return;
+    loading = false;
+    speed ??= storedSpeed;
+    if (!scoresReset) {
+      bestScores = loadedScores;
+      lastPersistedBestScores = { ...loadedScores };
+    }
+    state = { ...state, bestScore: bestScores[speed] };
+    previewAndAnnounceSpeed();
+    if (runState !== "stopped" || destroyed) return;
     runState = "running";
     syncCrashBlink();
     scheduleRender("startup");
@@ -556,8 +613,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     console.log(
       `[HoppyRoads][Runtime] pause: ${reason}${runState === "running" ? "" : ` (already ${runState})`}`,
     );
-    if (runState !== "running") return;
+    if (runState !== "running" && !loading) return;
     runState = "paused";
+    bridge.transport.dropQueue();
     tickSource.cancel();
     nextTickDueAtMs = 0;
     stopCrashBlink();
@@ -573,10 +631,14 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
     resumeReasonAwaitingPage = null;
     console.log(`[HoppyRoads][Runtime] resume: ${reason}`);
+    if (loading) {
+      runState = "stopped";
+      return;
+    }
     runState = "running";
+    lastQueuedDeviceText = "";
     // Clamp wall-clock backlog: do not catch up missed ticks. Advance exactly
     // one tick from "now" so the player sees a fresh frame instead of a burst.
-    nextTickDueAtMs = perfNowMs() + state.tickIntervalMs;
     syncCrashBlink();
     scheduleRender("startup");
     scheduleTick(true);
@@ -585,6 +647,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
+    if (typeof window !== "undefined") {
+      window.removeEventListener(RESET_BEST_SCORE_EVENT, resetBestScore);
+      window.removeEventListener(SET_SPEED_EVENT, setSpeed);
+    }
+    bridge.transport.dropQueue();
     runState = "stopped";
     tickSource.destroy();
     stopCrashBlink();
@@ -618,7 +685,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       isPageReady = true;
       lastQueuedDeviceText = "";
       if (resumeReasonAwaitingPage !== null) resume(resumeReasonAwaitingPage);
-      else scheduleRender("startup");
+      else if (runState === "running") scheduleRender("startup");
     },
   };
 }
