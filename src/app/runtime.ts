@@ -84,9 +84,15 @@ export interface RuntimeOptions {
 export interface Runtime {
   start(): Promise<void>;
   pause(): void;
+  /**
+   * Continue the game, or, while the page isn't set up, as soon as it is: the
+   * game must not run unseen. A pause() in the meantime wins.
+   */
   resume(): void;
   destroy(): void;
+  /** True until the game actually runs, also while a resume waits for the page. */
   isPaused(): boolean;
+  isResumePending(): boolean;
   getRunState(): RuntimeRunState;
   getGameState(): GameState;
   getCurrentDeviceText(): string;
@@ -129,6 +135,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   let destroyed = false;
   let nextTickDueAtMs = 0;
   let isPageReady = false;
+  let resumeWhenPageReady = false;
   let lastPreviewBoardText = "";
   let lastPreviewStatusText = "";
   let lastQueuedDeviceText = "";
@@ -544,6 +551,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   }
 
   function pause(): void {
+    resumeWhenPageReady = false;
     if (destroyed || runState !== "running") return;
     runState = "paused";
     tickSource.cancel();
@@ -554,6 +562,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
   function resume(): void {
     if (destroyed || runState !== "paused") return;
+    resumeWhenPageReady = !isPageReady;
+    if (resumeWhenPageReady) return;
     runState = "running";
     // Clamp wall-clock backlog: do not catch up missed ticks. Advance exactly
     // one tick from "now" so the player sees a fresh frame instead of a burst.
@@ -582,6 +592,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     resume,
     destroy,
     isPaused: () => runState === "paused",
+    isResumePending: () => runState === "paused" && resumeWhenPageReady,
     getRunState: () => runState,
     getGameState: () => state,
     getCurrentDeviceText,
@@ -597,7 +608,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     markPageReady: () => {
       isPageReady = true;
       lastQueuedDeviceText = "";
-      scheduleRender("startup");
+      if (resumeWhenPageReady) resume();
+      else scheduleRender("startup");
     },
   };
 }

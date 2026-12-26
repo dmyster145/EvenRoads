@@ -86,6 +86,15 @@ export class RoadsBridge {
     return this.lifecycleSource?.getConnectionState() ?? "unknown";
   }
 
+  /** Learn which statuses are the glasses' own. Repeated calls do nothing. */
+  lookUpGlasses(): void {
+    this.lifecycleSource?.lookUpGlasses();
+  }
+
+  forgetConnectionState(): void {
+    this.lifecycleSource?.forgetConnectionState();
+  }
+
   subscribeLaunchSource(handler: LaunchSourceHandler): () => void {
     this.launchSourceHandlers.add(handler);
     if (this.latestLaunchSource) {

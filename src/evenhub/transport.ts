@@ -45,6 +45,7 @@ export const TIMEOUT_PAGE_SETUP_MS = 6000;
 export const TIMEOUT_TEXT_UPDATE_MS = 4000;
 export const TIMEOUT_SHUTDOWN_MS = 3000;
 export const TIMEOUT_STORAGE_MS = 3000;
+export const TIMEOUT_DEVICE_INFO_MS = 3000;
 
 class TransportTimeoutError extends Error {
   readonly label: string;

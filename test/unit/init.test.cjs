@@ -246,6 +246,8 @@ function makeFakeBridgeClass(config = {}) {
       return "unknown";
     }
 
+    lookUpGlasses() {}
+
     subscribeLaunchSource(handler) {
       this.launchSourceHandler = handler;
       return () => {

@@ -6,7 +6,10 @@
  * State transitions:
  *  - FOREGROUND_EXIT / disconnect / degraded → runtime.pause(), transport.discardInFlight()
  *  - FOREGROUND_ENTER / reconnect → reset mapper, rebuildPage (or setupPage if first
- *    boot), then runtime.resume()
+ *    boot), then runtime.resume(), which waits until the page is set up
+ *  - Player input while paused by a disconnect → same recovery as reconnect; that
+ *    input is not played. A wrong or missing status can't leave the game paused.
+ *    The same goes for a FOREGROUND_EXIT that may be a late "No" on the exit dialog.
  *  - ABNORMAL_EXIT / SYSTEM_EXIT → terminal cleanup (no auto-reconnect)
  *  - Double-tap while alive: on the home row → requestExit (system dialog);
  *    off the home row (in traffic) → two hops. Crashed/paused → restart.
@@ -76,6 +79,11 @@ export function createLifecycleController(
   let setupAttempts = 0;
   let setupRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pageEverSetUp = false;
+  // The current page was confirmed by the host and nothing since suggests it is gone.
+  let pageLive = false;
+  // Set by a disconnected/failed status until the link is known to be back.
+  let connectionLost = false;
+  let pausedInBackground = false;
   let degradedActive = false;
   let unsubscribeTransportDegraded: (() => void) | null = null;
   let started = false;
@@ -83,6 +91,9 @@ export function createLifecycleController(
   let exitInFlight = false;
   let exitDialogPending = false;
   let exitDialogTimer: ReturnType<typeof setTimeout> | null = null;
+  // The dialog went unanswered for EXIT_DIALOG_MAX_MS, so the next FOREGROUND_EXIT
+  // is either a late "No" or a real background. It pauses, but input may end it.
+  let exitDialogExpired = false;
   let degradedRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let degradedRecoveryAttempts = 0;
 
@@ -119,6 +130,7 @@ export function createLifecycleController(
     if (setupAttempts >= PAGE_SETUP_BACKOFFS_MS.length) {
       console.error("[HoppyRoads][Controller] page setup exhausted retry budget");
       setBridgeStateAttr("failed");
+      bridge.lookUpGlasses();
       return;
     }
     const delay = PAGE_SETUP_BACKOFFS_MS[setupAttempts];
@@ -132,6 +144,7 @@ export function createLifecycleController(
   async function doPageSetup(): Promise<void> {
     if (terminal || setupInFlight || !bridge.hasBridge()) return;
     setupInFlight = true;
+    pageLive = false;
     setupAttempts += 1;
     setBridgeStateAttr("connecting");
 
@@ -150,16 +163,19 @@ export function createLifecycleController(
 
     if (result === "ok") {
       pageEverSetUp = true;
+      pageLive = true;
       setupAttempts = 0;
       clearSetupRetryTimer();
       setBridgeStateAttr("ready");
       runtime.markPageReady();
       console.log("[HoppyRoads][Controller] page ready");
+      bridge.lookUpGlasses();
       return;
     }
 
     if (result === "permanent") {
       setBridgeStateAttr("failed");
+      bridge.lookUpGlasses();
       return;
     }
 
@@ -176,6 +192,16 @@ export function createLifecycleController(
     if (terminal) return;
     console.log(`[HoppyRoads][Controller] connection state: ${state}`);
     if (state === "connected") {
+      if (pageLive && !connectionLost && !runtime.isPaused()) {
+        // Nothing was lost (e.g. the first status after startup, or a repeat):
+        // rebuilding would only freeze the display in the middle of the game.
+        return;
+      }
+      connectionLost = false;
+      if (pausedInBackground) {
+        pausedInBackground = false;
+        exitDialogExpired = false;
+      }
       if (degradedActive) {
         degradedActive = false;
         bridge.transport.resetDegraded();
@@ -186,9 +212,7 @@ export function createLifecycleController(
       setBridgeStateAttr("connecting");
       runtime.resetPageSetup();
       void doPageSetup();
-      // Resume only happens after page setup completes (markPageReady) — but
-      // if the runtime was paused due to disconnect, we should be ready to
-      // re-run once the page is ready. The runtime stays paused until then.
+      // Takes effect once the page is ready; the runtime stays paused until then.
       if (runtime.isPaused()) {
         runtime.resume();
       }
@@ -196,6 +220,8 @@ export function createLifecycleController(
     }
 
     if (state === "disconnected" || state === "failed") {
+      connectionLost = true;
+      pageLive = false;
       setBridgeStateAttr(state === "failed" ? "failed" : "disconnected");
       bridge.transport.discardInFlight();
       bridge.transport.dropQueue();
@@ -203,15 +229,43 @@ export function createLifecycleController(
       clearDegradedRecoveryTimer();
       runtime.resetPageSetup();
       runtime.pause();
+      // This may have cancelled the first setup's retry; if so, it won't settle.
+      if (!setupInFlight) bridge.lookUpGlasses();
       return;
     }
 
     if (state === "connecting") {
+      // The link is being made anew, so the glasses may have lost the page.
+      pageLive = false;
       setBridgeStateAttr("connecting");
       return;
     }
 
     // "unknown" — assume connected until told otherwise; no action.
+  }
+
+  function recoverConnection(): void {
+    bridge.forgetConnectionState();
+    handleConnection("connected");
+  }
+
+  /**
+   * Input from the player proves the glasses are back, whatever the last status
+   * said, and that a possible late "No" was one. It says nothing about any other
+   * pause. Returns true if it woke the game, or if the game is waiting for its
+   * page, in which case it must not be played.
+   */
+  function wakeOnInput(): boolean {
+    if (exitDialogPending) return false;
+    if (runtime.isResumePending()) {
+      // Page setup is under way, or it gave up and the player wants another go.
+      if (!setupInFlight && setupRetryTimer === null) recoverConnection();
+      return true;
+    }
+    if (pausedInBackground ? !exitDialogExpired : !connectionLost) return false;
+    console.log("[HoppyRoads][Controller] input while paused — recovering");
+    recoverConnection();
+    return true;
   }
 
   function handleLifecycle(name: LifecycleEventName): void {
@@ -227,17 +281,29 @@ export function createLifecycleController(
             "[HoppyRoads][Controller] foregroundExit during exit dialog — cancel, not pausing",
           );
           clearExitDialogPending();
-          if (runtime.isPaused()) runtime.resume();
+          if (connectionLost) {
+            // The player answered the dialog, so the glasses are there.
+            recoverConnection();
+          } else if (runtime.isPaused()) {
+            runtime.resume();
+          }
           return;
         }
         bridge.transport.discardInFlight();
         clearDegradedRecoveryTimer();
+        pausedInBackground = true;
         runtime.pause();
         bridge.transport.flushStats();
         return;
       }
       case "foregroundEnter": {
         resetInputMapperState();
+        pausedInBackground = false;
+        exitDialogExpired = false;
+        if (connectionLost) {
+          connectionLost = false;
+          bridge.forgetConnectionState();
+        }
         if (degradedActive) {
           degradedActive = false;
           bridge.transport.resetDegraded();
@@ -251,8 +317,8 @@ export function createLifecycleController(
           }
         } else {
           // Rebuild in the background so the current display stays live.
-          // Do NOT call resetPageSetup() here — that sets isPageReady=false
-          // and freezes the display until rebuild completes. The SDK fires
+          // Do NOT call resetPageSetup() here if the game is running — that sets
+          // isPageReady=false and freezes the display until rebuild completes. The SDK fires
           // FOREGROUND_ENTER after both genuine backgrounds AND after the user
           // dismisses the exit dialog; in both cases the existing container is
           // still valid and a background rebuild is the right response.
@@ -260,6 +326,8 @@ export function createLifecycleController(
           void doPageSetup();
         }
         if (runtime.isPaused()) {
+          // Wait for the setup above rather than run unseen while it is under way.
+          runtime.resetPageSetup();
           runtime.resume();
         }
         return;
@@ -300,6 +368,7 @@ export function createLifecycleController(
         return;
       }
       lastDoubleTapActionAtMs = now;
+      if (wakeOnInput()) return;
       const gameState = runtime.getGameState();
       const runState = gameState.runState;
       const onHomeRow = gameState.playerY === gameState.height - 1;
@@ -328,6 +397,7 @@ export function createLifecycleController(
     }
     const action = mapEvenHubEventToInput(event);
     if (!action) return;
+    if (wakeOnInput()) return;
     runtime.applyAction(action);
   }
 
@@ -369,7 +439,8 @@ export function createLifecycleController(
     bridge.transport.discardInFlight();
     bridge.transport.dropQueue();
     runtime.pause();
-    scheduleDegradedRecovery();
+    // While disconnected there is no page to resume on; reconnecting clears this.
+    if (!connectionLost) scheduleDegradedRecovery();
   }
 
   async function requestExit(): Promise<void> {
@@ -379,13 +450,16 @@ export function createLifecycleController(
     // FOREGROUND_ENTER/EXIT events (which fire within ~100ms) are interpreted
     // as dialog lifecycle, not app background.
     exitDialogPending = true;
+    exitDialogExpired = false;
     if (exitDialogTimer !== null) clearTimeout(exitDialogTimer);
     exitDialogTimer = setTimeout(() => {
-      // Dialog never resolved (no No/Yes) — release so a later genuine
-      // background can still pause normally.
+      // Dialog not resolved yet (no No/Yes) — release so a later genuine
+      // background can still pause.
       console.log("[HoppyRoads][Controller] exit dialog timed out — clearing pending");
       clearExitDialogPending();
+      exitDialogExpired = true;
     }, EXIT_DIALOG_MAX_MS);
+    pageLive = false; // the host clears the page when it shows the dialog
     console.log("[HoppyRoads][Controller] requestExit: calling shutdownPage(1)");
     try {
       // Shows the exit dialog. The host clears the page container as a side
@@ -406,6 +480,7 @@ export function createLifecycleController(
     terminal = true;
     clearSetupRetryTimer();
     clearExitDialogPending();
+    exitDialogExpired = false;
     clearDegradedRecoveryTimer();
     unsubscribeTransportDegraded?.();
     unsubscribeTransportDegraded = null;
