@@ -366,6 +366,25 @@ test("initApp wires startup render, SDK input, and pagehide cleanup", async () =
       assert.match(browser.status.textContent, /PAUSED/);
       assert.equal(preventDefaultCalls, 1);
 
+      // Space on a focused button presses the button; anywhere else it is the pause key.
+      const space = (target) =>
+        browser.window.dispatch("keydown", {
+          key: " ",
+          repeat: false,
+          target,
+          preventDefault() {
+            preventDefaultCalls += 1;
+          },
+        });
+      space({ closest: (selector) => (selector === "button" ? {} : null) });
+      await flushMicrotasks();
+      assert.match(browser.status.textContent, /PAUSED/);
+      assert.equal(preventDefaultCalls, 1);
+      space({ closest: () => null });
+      await flushMicrotasks();
+      assert.doesNotMatch(browser.status.textContent, /PAUSED/);
+      assert.equal(preventDefaultCalls, 2);
+
       // pagehide replaces beforeunload as the iOS-safe lifecycle hook.
       assert.equal(browser.listeners.get("pagehide")?.size ?? 0, 1);
 
@@ -378,6 +397,70 @@ test("initApp wires startup render, SDK input, and pagehide cleanup", async () =
       global.document = originalDocument;
     }
   });
+});
+
+test("initApp connects theme storage after score reads without waiting for the theme", async (t) => {
+  const browser = createBrowserHarness();
+  const originalWindow = global.window;
+  const originalDocument = global.document;
+  global.window = browser.window;
+  global.document = browser.document;
+  const reads = [];
+  const writes = [];
+  let finishRead;
+  let finishWrite;
+  const themeRead = new Promise((resolve) => { finishRead = resolve; });
+  const themeWrite = new Promise((resolve) => { finishWrite = resolve; });
+  class ThemeBridge extends makeFakeBridgeClass() {
+    constructor() {
+      super();
+      const { readStorage } = this.transport;
+      this.transport.readStorage = (key) => {
+        reads.push(key);
+        return key === "hoppyroads-theme" ? themeRead : readStorage(key);
+      };
+      this.transport.writeStorage = async (key, value) => {
+        writes.push([key, value]);
+        if (key === "hoppyroads-theme") await themeWrite;
+      };
+    }
+  }
+  const { initApp, restore } = loadInitWithBridgeClass(ThemeBridge);
+  t.after(async () => {
+    finishRead(null);
+    finishWrite();
+    ThemeBridge.instances[0]?.emitLifecycle("abnormalExit");
+    await flushMicrotasks();
+    restore();
+    global.window = originalWindow;
+    global.document = originalDocument;
+  });
+
+  let sdk;
+  let loading;
+  await initApp((bridgeStorage) => {
+    sdk = bridgeStorage;
+    loading = sdk.get("hoppyroads-theme");
+  });
+  await flushMicrotasks();
+  assert.deepEqual(reads, [
+    "hoppyroads.speed", "hoppyroads.bestScore.slow", "hoppyroads.bestScore",
+    "hoppyroads.bestScore.fast", "hoppyroads-theme",
+  ]);
+  const bridge = ThemeBridge.instances[0];
+  assert.equal(bridge.setupPageCalls.length, 1);
+  assert.ok(bridge.updateTextCalls.length > 0);
+  finishRead("dark");
+  assert.equal(await loading, "dark");
+
+  const saving = sdk.set("hoppyroads-theme", "light");
+  browser.window.dispatchEvent(new CustomEvent(SET_SPEED_EVENT, { detail: { speed: "fast" } }));
+  await flushMicrotasks();
+  assert.deepEqual(writes, [["hoppyroads-theme", "light"]]);
+  finishWrite();
+  await saving;
+  await flushMicrotasks();
+  assert.deepEqual(writes, [["hoppyroads-theme", "light"], ["hoppyroads.speed", "fast"]]);
 });
 
 test("initApp retries failed page setup with exponential backoff", async () => {

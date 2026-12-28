@@ -18,6 +18,7 @@ HoppyRoads is designed around low-latency text container updates with determinis
 ## Quick links
 
 - **Road speed:** Choose Slow, Normal, or Fast on the phone’s Overview tab. Changing speed starts a new run and each speed keeps its own best score.
+- **Dark mode:** Tap the moon on the phone page to switch between light and dark. The app keeps your choice.
 - **In-app help:** Open the app URL on your phone to view game docs and controls from [index.html](index.html).
 - **SDK + development references:** [docs/SDKandDevResources.md](docs/SDKandDevResources.md)
 - **Performance baseline outputs:** [docs/perf/](docs/perf/)

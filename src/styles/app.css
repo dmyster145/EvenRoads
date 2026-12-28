@@ -118,8 +118,121 @@
 }
 
 :root {
+  color-scheme: light;
+  --logo-filter: none;
+  --version-color: #000;
   color: var(--color-text);
   background: var(--color-bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-text: #EEEEEE;
+    --color-text-dim: #9A9A9A;
+    --color-text-muted: #9A9A9A;
+    --color-bg: #232323;
+    --color-surface: #2E2E2E;
+    --color-surface-light: #1C1C1C;
+    --color-surface-lighter: #3A3A3A;
+    --color-border: #3A3A3A;
+    --color-border-light: #3A3A3A;
+    --color-accent: #EEEEEE;
+    --color-text-highlight: #232323;
+    --color-accent-alpha: rgba(255, 255, 255, 0.08);
+    --color-input-bg: rgba(255, 255, 255, 0.08);
+    --color-accent-warning: #FDF99E;
+    --color-positive-alpha: color-mix(in srgb, var(--color-positive) 20%, transparent);
+    --color-negative-alpha: color-mix(in srgb, var(--color-negative) 20%, transparent);
+    --link: #FDF99E;
+    --logo-filter: invert(1);
+    --version-color: #9A9A9A;
+    --divider: #3A3A3A;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-text: #EEEEEE;
+  --color-text-dim: #9A9A9A;
+  --color-text-muted: #9A9A9A;
+  --color-bg: #232323;
+  --color-surface: #2E2E2E;
+  --color-surface-light: #1C1C1C;
+  --color-surface-lighter: #3A3A3A;
+  --color-border: #3A3A3A;
+  --color-border-light: #3A3A3A;
+  --color-accent: #EEEEEE;
+  --color-text-highlight: #232323;
+  --color-accent-alpha: rgba(255, 255, 255, 0.08);
+  --color-input-bg: rgba(255, 255, 255, 0.08);
+  --color-accent-warning: #FDF99E;
+  --color-positive-alpha: color-mix(in srgb, var(--color-positive) 20%, transparent);
+  --color-negative-alpha: color-mix(in srgb, var(--color-negative) 20%, transparent);
+  --link: #FDF99E;
+  --logo-filter: invert(1);
+  --version-color: #9A9A9A;
+  --divider: #3A3A3A;
+}
+
+.bg-accent-warning {
+  --color-text: #232323;
+  --color-text-dim: #7B7B7B;
+}
+
+.bg-negative {
+  --color-text-highlight: #FFFFFF;
+}
+
+.app-logo {
+  filter: var(--logo-filter);
+}
+
+/* Lines between settings rows take the text colour; that is too bright in dark mode. */
+.divide-y > :not(:last-child) {
+  border-color: var(--divider, currentColor);
+}
+
+.title-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+}
+
+.title-banner h1 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.title-banner .theme-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.theme-toggle {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.theme-toggle[aria-checked="true"] {
+  background: var(--color-accent-warning);
+  color: #232323;
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--color-text);
+  outline-offset: 2px;
 }
 
 * {
@@ -151,7 +264,7 @@ select {
 }
 
 a {
-  color: inherit;
+  color: var(--link, inherit);
 }
 
 #app,

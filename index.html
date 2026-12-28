@@ -2,6 +2,18 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Before first paint, so a saved theme never flashes the other one. Without a saved choice
+      // the stylesheet follows the system.
+      try {
+        const theme = localStorage.getItem("hoppyroads-theme");
+        if (theme === "light" || theme === "dark") {
+          document.documentElement.dataset.theme = theme;
+        }
+      } catch {
+        // Follow the system when storage is unavailable.
+      }
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +27,7 @@
     <div id="status" aria-hidden="true"></div>
     <div id="companion-root"></div>
 
-    <div id="app-version" style="position:fixed;bottom:8px;left:0;width:100%;text-align:center;color:#000;font-size:11px;pointer-events:none;"></div>
+    <div id="app-version" style="position:fixed;bottom:8px;left:0;width:100%;text-align:center;color:var(--version-color);font-size:11px;pointer-events:none;"></div>
 
     <div id="perf-console-panel" data-collapsed="false" aria-live="polite">
       <div id="perf-console-header">

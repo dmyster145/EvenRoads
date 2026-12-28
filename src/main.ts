@@ -1,5 +1,6 @@
 import "./styles/app.css";
 import { initApp } from "./app/init";
+import { connectTheme } from "./companion/phone-theme";
 import { mountCompanionShell } from "./companion/shell";
 import { initDebugConsole } from "./debug/console";
 
@@ -8,7 +9,7 @@ initDebugConsole();
 
 mountCompanionShell();
 
-initApp().catch((err) => {
+initApp(connectTheme).catch((err) => {
   console.error("[HoppyRoads] initialization failed", err);
   const root = document.getElementById("app");
   if (root) {

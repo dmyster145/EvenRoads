@@ -36,6 +36,7 @@ import { renderBrowserStatus, renderTextBoard } from "../render/text-board";
 import { createTickSource, type TickSource } from "./tick-source";
 import { advanceDueTicks } from "./tick-timeline";
 import { loadBestScoreFromBridge, persistBestScoreToBridge } from "./best-score-storage";
+import type { ThemeSdk } from "./theme-storage";
 
 const SPEED_STORAGE_KEY = "hoppyroads.speed";
 
@@ -75,6 +76,7 @@ export type RuntimeRunState = "stopped" | "running" | "paused";
 
 export interface RuntimeOptions {
   bridge: RoadsBridge;
+  connectTheme?: (sdk: ThemeSdk) => void;
 }
 
 export interface Runtime {
@@ -194,10 +196,11 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }, CRASH_BLINK_INTERVAL_MS);
   }
 
-  function queueStorageWrite(write: () => Promise<void>): void {
+  function queueStorageWrite(write: () => Promise<void>): Promise<void> {
     storageWrites = storageWrites.then(write).catch((err) => {
       console.error("[HoppyRoads] storage write failed", err);
     });
+    return storageWrites;
   }
 
   function saveBestScore(forSpeed: GameSpeed, score: number): void {
@@ -578,6 +581,10 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     }
     state = { ...state, bestScore: bestScores[speed] };
     previewAndAnnounceSpeed();
+    options.connectTheme?.({
+      get: (key) => bridge.transport.readStorage(key),
+      set: (key, value) => queueStorageWrite(() => bridge.transport.writeStorage(key, value)),
+    });
     if (runState !== "stopped" || destroyed) return;
     runState = "running";
     syncCrashBlink();

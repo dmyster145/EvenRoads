@@ -9,7 +9,7 @@
 import type { LaunchSource } from "@evenrealities/even_hub_sdk";
 import { RoadsBridge } from "../evenhub/bridge";
 import { createLifecycleController } from "./lifecycle-controller";
-import { createRuntime } from "./runtime";
+import { createRuntime, type RuntimeOptions } from "./runtime";
 import { LAUNCH_SOURCE_EVENT } from "../companion/contracts";
 
 function broadcastLaunchSource(source: LaunchSource): void {
@@ -20,11 +20,11 @@ function broadcastLaunchSource(source: LaunchSource): void {
   window.dispatchEvent(new CustomEvent(LAUNCH_SOURCE_EVENT, { detail: { launchSource: source } }));
 }
 
-export async function initApp(): Promise<void> {
+export async function initApp(connectTheme?: RuntimeOptions["connectTheme"]): Promise<void> {
   const bridge = new RoadsBridge();
   await bridge.init();
 
-  const runtime = createRuntime({ bridge });
+  const runtime = createRuntime({ bridge, connectTheme });
   const controller = createLifecycleController({ bridge, runtime });
 
   bridge.subscribeLaunchSource((source) => {
@@ -62,6 +62,8 @@ function installPreviewFallbacks(runtime: ReturnType<typeof createRuntime>): voi
       return;
     }
     if (key === " " || lowerKey === "p") {
+      // Space presses a focused button on the page.
+      if (key === " " && (event.target as Element | null)?.closest?.("button")) return;
       event.preventDefault();
       runtime.applyAction("toggle_pause");
     }

@@ -33,6 +33,7 @@ import {
   IcStatusSaved,
 } from "even-toolkit/web/icons/svg-icons";
 import { GAME_SPEEDS } from "../game/speed";
+import { ThemeToggle } from "./phone-theme";
 import type { CompanionSnapshot, CompanionTab, ResetBestScoreResult } from "./contracts";
 import type { CompanionRuntimeStore } from "./runtime";
 import { createCompanionRuntimeStore, requestSpeed, resetBestScore } from "./runtime";
@@ -122,6 +123,15 @@ function BannerCard({ snapshot }: { snapshot: CompanionSnapshot }): ReactElement
   );
 }
 
+function TitleBanner(): ReactElement {
+  return (
+    <header className="title-banner mb-3">
+      <h1>HOPPYROADS</h1>
+      <ThemeToggle />
+    </header>
+  );
+}
+
 function IntroCard({ snapshot }: { snapshot: CompanionSnapshot }): ReactElement {
   return (
     <Card
@@ -135,13 +145,13 @@ function IntroCard({ snapshot }: { snapshot: CompanionSnapshot }): ReactElement 
             <img
               src={APP_ICON_SRC}
               alt=""
-              className="h-6 w-6 object-contain"
+              className="app-logo h-6 w-6 object-contain"
               style={{ imageRendering: "pixelated" }}
             />
           </span>
           <div>
             <p className="text-[11px] tracking-[-0.11px] uppercase text-text-dim">Even Hub Companion</p>
-            <h1 className="text-[20px] tracking-[-0.6px] font-normal text-text">HoppyRoads</h1>
+            <h2 className="text-[20px] tracking-[-0.6px] font-normal text-text">HoppyRoads</h2>
           </div>
         </div>
         <SourceBadge snapshot={snapshot} />
@@ -432,6 +442,7 @@ function CompanionShell({ runtime }: { runtime: CompanionRuntimeStore }): ReactE
         className="bg-bg"
         header={
           <div className="mx-auto w-full max-w-[760px] px-3 pt-3">
+            <TitleBanner />
             <CompanionTabBar activeTab={activeTab} onNavigate={handleNavigate} />
           </div>
         }
